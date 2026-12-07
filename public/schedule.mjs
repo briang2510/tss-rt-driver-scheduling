@@ -9,7 +9,7 @@ export const sorted=drivers=>[...drivers].sort((a,b)=>a.last.localeCompare(b.las
 export const fullName=d=>`${d.last}, ${d.first}`;
 export const truckKey=t=>(t||'').trim().toUpperCase();
 export function schedule(d,date,overrides={}){
- const base={truck:d.truck||'',...padAssignment(d,date)};
+ const base={truck:truckAssignment(d,date),...padAssignment(d,date)};
  if(date<d.start||(d.terminated&&date>=d.terminated))return {...base,code:'X'};
  const plan=rotationPlan(d,date);
  const cycle=((daysBetween(plan.anchor,date)%28)+28)%28;
@@ -66,3 +66,19 @@ export function startNewRotation(d,from,reset){
  if(new Date(utc(from)).getUTCDay()===reset)throw Error('Choose a reset weekday different from the new working start date');
  changeSchedulePlan(d,from,{rotation:'21/7',anchor:from,reset});
 }
+
+// Independent regional truck inventory. Existing truck numbers are imported lazily.
+export const truckStatuses=['Running','Down for Service','Out of Service','Inactive'];
+export function truckAssignment(d,date){return (d.truckHistory||[]).filter(h=>h.from<=date).sort((a,b)=>b.from.localeCompare(a.from))[0]?.truck??d.truck??''}
+export function truckCatalog(state){const map=new Map((state.trucks||[]).map(t=>[truckKey(t.number),{...t}]));const add=n=>{const number=truckKey(n);if(number&&!map.has(number))map.set(number,{number,status:'Running',trainer:false,notes:'',expected:'',changed:'',verified:false})};for(const d of state.drivers||[]){add(d.truck);for(const h of d.truckHistory||[])add(h.truck)}for(const o of Object.values(state.overrides||{}))add(o.truck);return [...map.values()].sort((a,b)=>a.number.localeCompare(b.number,undefined,{numeric:true}))}
+export function truckByNumber(state,n){return truckCatalog(state).find(t=>truckKey(t.number)===truckKey(n))}
+export const assignableTruck=(t,training=false)=>!!t&&t.status==='Running'&&(training||!t.trainer);
+export function addTrucks(state,raw){state.trucks=truckCatalog(state);const seen=new Set(state.trucks.map(t=>truckKey(t.number)));let count=0;for(const item of raw.split(/[\r\n,;]+/)){const number=truckKey(item.trim().replace(/^"|"$/g,''));if(!number||['TRUCK','TRUCK NUMBER','NUMBER','UNIT'].includes(number)||seen.has(number))continue;if(number.length>120||/[\x00-\x1f]/.test(number))throw Error('Invalid truck number');if(state.trucks.length>=2000)throw Error('Maximum 2000 trucks');state.trucks.push({number,status:'Running',trainer:false,notes:'',expected:'',changed:today(),verified:false});seen.add(number);count++}return count}
+export function setTruck(d,from,number){if(!validDay(from)||from<d.start||(d.terminated&&from>=d.terminated))throw Error('Choose a date while driver is active');d.truckHistory=[...(d.truckHistory||[]).filter(h=>h.from<from),{from,truck:truckKey(number)}];d.partner=''}
+export function truckPool(state,date,number){return sorted(state.drivers.filter(d=>schedule(d,date,state.overrides).code!=='X'&&(!truckAssignment(d,date)||truckKey(truckAssignment(d,date))===truckKey(number))))}
+export function allocateTruck(state,ids,date,number){const t=truckByNumber(state,number);if(!assignableTruck(t))throw Error('Select a running non-trainer truck');if(!ids.length)throw Error('Check at least one driver');const ds=ids.map(id=>state.drivers.find(d=>d.id===id));if(ds.some(d=>!d||!truckPool(state,date,number).some(p=>p.id===d.id)))throw Error('Release existing permanent assignment first');for(const sh of ['D','N']){const selected=ds.filter(d=>d.shift===sh);const existing=state.drivers.filter(d=>d.shift===sh&&schedule(d,date,state.overrides).code!=='X'&&truckKey(truckAssignment(d,date))===truckKey(number));if(new Set([...selected,...existing].map(d=>d.id)).size>1)throw Error('Only one permanent driver per shift in this pool')}
+ for(const d of ds)setTruck(d,date,number);
+}
+export function truckIssues(state,date){const catalog=new Map(truckCatalog(state).map(t=>[truckKey(t.number),t]));return daily(state,date).filter(x=>['D','N','T'].includes(x.code)&&(!x.s.truck?working(x.s):!assignableTruck(catalog.get(truckKey(x.s.truck)),x.code==='T')))}
+export function fleetStats(state,date){const trucks=truckCatalog(state),counts=Object.fromEntries(truckStatuses.map(s=>[s,trucks.filter(t=>t.status===s).length]));const active=trucks.length-counts.Inactive;const issues=truckIssues(state,date);return {total:trucks.length,counts,active,trainer:trucks.filter(t=>t.trainer).length,runningTrainer:trucks.filter(t=>t.trainer&&t.status==='Running').length,unverified:trucks.filter(t=>!t.verified).length,availability:active?Math.round(counts.Running/active*1000)/10:null,replacements:new Set(issues.filter(x=>x.s.truck).map(x=>truckKey(x.s.truck))).size,unassigned:issues.filter(x=>!x.s.truck).length,issues:issues.map(x=>({name:fullName(x.d),truck:x.s.truck,shift:x.d.shift,code:x.code,reason:!x.s.truck?'No truck assigned':catalogReason(trucks.find(t=>t.number===truckKey(x.s.truck)),x.code)}))}}
+function catalogReason(t,code){return !t?'Unknown truck':t.status!=='Running'?t.status:t.trainer&&code!=='T'?'Reserved trainer truck':'Not available'}

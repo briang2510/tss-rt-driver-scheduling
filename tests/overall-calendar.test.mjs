@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import {overview} from '../public/overview.mjs';
 import {codes,weekdays} from '../public/schedule.mjs';
 const src=fs.readFileSync(new URL('../public/overall.mjs',import.meta.url),'utf8');
-const fn=src.slice(src.indexOf('function render()'),src.indexOf("app.addEventListener('click'"));
+const fn=src.slice(src.indexOf('function fleetBlock('),src.indexOf("app.addEventListener('click'"));
 test('overall calendar shows off rotation for selected region scope and shift counts on selected day',()=>{
  const date='2026-12-07';const make=(id,last,shift,anchor)=>({id,last,first:'Test',shift,truck:id,rotation:'21/7',anchor,start:'2026-01-01',reset:3});
  const states=[{drivers:[make('1','Alpha','D','2026-11-16'),make('2','Zulu','N','2026-11-16'),make('3','Working','D','2026-12-01')],overrides:{}},{drivers:[make('4','Bravo','N','2026-11-16')],overrides:{}}];
