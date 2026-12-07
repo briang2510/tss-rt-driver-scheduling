@@ -1,0 +1,7 @@
+{
+  "name": "tss-rt-driver-scheduling",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "assets": {"directory": "./public", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none", "not_found_handling": "none"},
+  "d1_databases": [{"binding": "DB", "database_name": "tss-rt-driver-scheduling", "database_id": "f4e5bc55-9e4f-421a-916b-906a3175ec11"}, {"binding":"NEPA_DB","database_name":"tss-rt-driver-scheduling-nepa","database_id":"102571dc-969d-4d0b-a501-bc6c1c9938ec"}]
+}

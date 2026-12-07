@@ -1,0 +1,65 @@
+import {schedule,today,padCatalog} from './public/schedule.mjs';
+const json=(x,status=200,headers={})=>new Response(JSON.stringify(x),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
+const enc=new TextEncoder();
+async function sign(v,key){const k=await crypto.subtle.importKey('raw',enc.encode(key),{name:'HMAC',hash:'SHA-256'},false,['sign']);return Array.from(new Uint8Array(await crypto.subtle.sign('HMAC',k,enc.encode(v))),b=>b.toString(16).padStart(2,'0')).join('')}
+async function equal(a,b,key){const x=await sign(a,key),y=await sign(b,key);let diff=0;for(let i=0;i<x.length;i++)diff|=x.charCodeAt(i)^y.charCodeAt(i);return diff===0}
+const cookie=(v,max)=>`sched_session=${v}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${max}`;
+async function getRole(req,env){const v=(req.headers.get('Cookie')||'').match(/(?:^|;\s*)sched_session=([^;]+)/)?.[1];if(!v||!env.SESSION_SECRET)return null;const [r,e,s]=v.split('.');if(!['admin','D','N','driver'].includes(r)||!Number.isFinite(+e)||+e<Date.now()||!s)return null;return await equal(s,await sign(`${r}.${e}`,env.SESSION_SECRET),env.SESSION_SECRET)?r:null}
+const str=(v,max=120)=>typeof v==='string'&&v.length<=max;
+const date=v=>str(v,10)&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+function validate(s){
+ if(!s||!Array.isArray(s.drivers)||s.drivers.length>2000||!Array.isArray(s.holidays)||s.holidays.length>2000||!s.overrides||Array.isArray(s.overrides)||typeof s.overrides!=='object')return false;
+ const ids=new Set();for(const d of s.drivers){if(!str(d.id,64)||!d.id||ids.has(d.id)||!str(d.first)||!d.first.trim()||!str(d.last)||!d.last.trim()||!str(d.phone,40)||!['D','N'].includes(d.shift)||!['21/7','6/1','5/2'].includes(d.rotation)||!date(d.start)||!date(d.anchor)||!Number.isInteger(d.reset)||d.reset<0||d.reset>6||(d.secondOff!==undefined&&(!Number.isInteger(d.secondOff)||d.secondOff<0||d.secondOff>6||(d.rotation==='5/2'&&d.secondOff===d.reset)))||!str(d.truck)||!str(d.pad)||!str(d.partner||'',64)||!['single','multiple'].includes(d.padMode)||!(d.terminated===null||date(d.terminated)))return false;ids.add(d.id)}
+ if(s.pads!==undefined&&(!Array.isArray(s.pads)||s.pads.length>2000||s.pads.some(p=>!p||!str(p.name)||!p.name.trim()||typeof p.active!=='boolean')||new Set(s.pads.map(p=>p.name.toLowerCase())).size!==s.pads.length))return false;for(const d of s.drivers){if(d.padHistory!==undefined&&(!Array.isArray(d.padHistory)||d.padHistory.length>5000||d.padHistory.some(h=>!h||!date(h.from)||!str(h.pad)||!['single','multiple'].includes(h.padMode))||new Set(d.padHistory.map(h=>h.from)).size!==d.padHistory.length))return false;}
+ for(const d of s.drivers){if(d.rotationHistory!==undefined&&(!Array.isArray(d.rotationHistory)||d.rotationHistory.length>5000||d.rotationHistory.some(h=>!h||!date(h.from)||h.from<d.start||!Number.isInteger(h.reset)||h.reset<0||h.reset>6||(h.rotation!==undefined&&!['21/7','6/1','5/2'].includes(h.rotation))||(h.anchor!==undefined&&!date(h.anchor))||(h.secondOff!==undefined&&(!Number.isInteger(h.secondOff)||h.secondOff<0||h.secondOff>6||(h.rotation==='5/2'&&h.secondOff===h.reset))))||new Set(d.rotationHistory.map(h=>h.from)).size!==d.rotationHistory.length))return false;}
+ const hids=new Set();for(const h of s.holidays){if(!str(h.id,64)||!h.id||hids.has(h.id)||!date(h.date)||!str(h.name)||!h.name.trim()||!Number.isInteger(h.count)||h.count<0||h.count>2000)return false;hids.add(h.id)}
+ if(Object.keys(s.overrides).length>50000)return false;
+ for(const [k,o] of Object.entries(s.overrides)){const [id,day,...rest]=k.split('|');if(rest.length||!ids.has(id)||!date(day)||!o||typeof o!=='object'||Array.isArray(o)||Object.keys(o).some(x=>!['code','truck','pad','padMode','training','reliefFor'].includes(x))||!['W','R','O','H','P','T',''].includes(o.code||'')||(o.training!==undefined&&!str(o.training,500))||(o.reliefFor!==undefined&&!ids.has(o.reliefFor))||(o.truck!==undefined&&!str(o.truck))||(o.pad!==undefined&&!str(o.pad))||(o.padMode!==undefined&&!['single','multiple'].includes(o.padMode)))return false}
+ return s.drivers.every(d=>!d.partner||ids.has(d.partner));
+}
+export default {async fetch(req,env){try{
+ const url=new URL(req.url),p=url.pathname;if(!p.startsWith('/api/'))return env.ASSETS.fetch(req);
+ if(req.method!=='GET'&&req.headers.get('Origin')!==url.origin)return json({error:'Invalid request origin'},403);
+ let role=await getRole(req,env);
+ if(p==='/api/login'&&req.method==='POST'){
+  if(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)return json({error:'Administrator must configure a session secret'},503);
+  const {role:r,password}=await req.json();const target={admin:env.ADMIN_PASSWORD,D:env.DAY_LEAD_PASSWORD,N:env.NIGHT_LEAD_PASSWORD,driver:env.DRIVER_PASSWORD}[r];
+  const key=req.headers.get('CF-Connecting-IP')||'unknown',bucket=Math.floor(Date.now()/900000);
+  const row=await env.DB.prepare('INSERT INTO login_attempts(key,count,bucket) VALUES (?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN bucket=excluded.bucket THEN count+1 ELSE 1 END,bucket=excluded.bucket RETURNING count').bind(key,bucket).first();
+  if(row.count>15)return json({error:'Too many attempts. Try again later.'},429);
+  if(!['admin','D','N','driver'].includes(r)||!target||typeof password!=='string'||password.length>512||!await equal(password,target,env.SESSION_SECRET))return json({error:'Incorrect password or role not configured'},401);
+  if(env.REQUIRE_REGION_ENTRY&&r!=='driver'&&!role)return json({error:'Enter your regional password before opening this portal'},403);
+  const e=Date.now()+8*3600000,v=`${r}.${e}`;return json({role:r},200,{'Set-Cookie':cookie(`${v}.${await sign(v,env.SESSION_SECRET)}`,28800)});
+ }
+ if(p==='/api/logout'&&req.method==='POST')return json({},200,{'Set-Cookie':cookie('',0)});
+ if(p==='/api/state'&&req.method==='GET'){
+  if(!env.ADMIN_PASSWORD||!env.DAY_LEAD_PASSWORD||!env.NIGHT_LEAD_PASSWORD||!env.SESSION_SECRET||env.SESSION_SECRET.length<32)return json({error:'Setup incomplete: configure Worker secrets'},503);
+  if(env.DRIVER_PASSWORD&&!role)return json({role:null,locked:true});
+  const row=await env.DB.prepare('SELECT version,data FROM app_state WHERE id=1').first();const s=JSON.parse(row.data);
+  if(role==='admin')return json({...s,version:row.version,role});
+  const drivers=s.drivers.filter(d=>!d.terminated||d.terminated>today()).map(d=>{const {id,first,last,shift,truck,partner,start,anchor,rotation,reset,secondOff,padMode,pad,padHistory,rotationHistory,terminated,phone}=d;const rest={id,first,last,shift,truck,partner,start,anchor,rotation,reset,secondOff,padMode,pad,padHistory,rotationHistory,terminated};return role===d.shift?{...rest,phone}:rest});
+  const active=new Set(drivers.map(d=>d.id));const overrides=Object.fromEntries(Object.entries(s.overrides).filter(([k])=>active.has(k.split('|')[0])).map(([k,o])=>[k,{...o,...(o.reliefFor?{reliefFor:true}:{})}]));
+  const lateReports=['D','N'].includes(role)?Object.fromEntries(Object.entries(s.lateReports||{}).filter(([k,v])=>k.endsWith('|'+today())&&v.shift===role).map(([k,v])=>[k,{active:v.active,minutes:v.minutes}])):{};
+  const absences=['D','N'].includes(role)?Object.fromEntries(Object.entries(s.absences||{}).filter(([k])=>k.endsWith('|'+today())).map(([k,v])=>[k,{active:v.active}])):{};
+  return json({drivers,overrides,role,holidays:[],absences,lateReports});
+ }
+ if(p==='/api/state'&&req.method==='PUT'){
+  if(role!=='admin')return json({error:'Administrator access required'},403);
+  const body=await req.text();if(body.length>1500000)return json({error:'Data too large'},413);
+  const {version,data}=JSON.parse(body);if(!Number.isInteger(version)||!validate(data))return json({error:'Invalid schedule data'},400);
+  const row=await env.DB.prepare('SELECT version,data FROM app_state WHERE id=1').first();const old=JSON.parse(row.data); if(row.version!==version)return json({error:'Another user changed the schedule. Reload before editing again.'},409);
+  const next={drivers:data.drivers,holidays:data.holidays,overrides:data.overrides,pads:data.pads??padCatalog(data),absences:old.absences||{},lateReports:old.lateReports||{},audit:[...(old.audit||[]),{at:new Date().toISOString(),action:'Management schedule update',actor:'Management'}].slice(-2000)};
+  if(enc.encode(JSON.stringify(next)).length>1500000)return json({error:'Database capacity reached; contact administrator.'},413);
+  const res=await env.DB.prepare('UPDATE app_state SET data=?,version=version+1 WHERE id=1 AND version=?').bind(JSON.stringify(next),version).run();
+  if(!res.meta.changes)return json({error:'Another manager changed the schedule. Reload before editing again.'},409);
+  return json({version:version+1});
+ }
+ if(['/api/absence','/api/late'].includes(p)&&req.method==='POST'){
+  const isLate=p==='/api/late';
+  if(!['D','N','admin'].includes(role))return json({error:'Restricted'},403);
+  const {id,day,active,reporter,minutes=null,note=''}=await req.json();if(isLate&&(!(minutes===null||Number.isInteger(minutes)&&minutes>=0&&minutes<=1440)||!str(note,300)))return json({error:'Invalid lateness details'},400);if(!str(id,64)||!date(day)||typeof active!=='boolean'||!str(reporter,100)||!reporter.trim()||(role!=='admin'&&day!==today()))return json({error:'Invalid report; leads may report only today'},400);
+  for(let i=0;i<4;i++){const row=await env.DB.prepare('SELECT version,data FROM app_state WHERE id=1').first();const s=JSON.parse(row.data);const d=s.drivers.find(d=>d.id===id);if(!d||(role!=='admin'&&d.shift!==role))return json({error:'Driver not in authorized shift'},403);const slot=schedule(d,day,s.overrides);if(active&&!['D','N','T'].includes(slot.code))return json({error:'Driver is not scheduled to work or train'},400);
+  const k=id+'|'+day; s.absences??={};s.audit??=[];const entry={active,reporter,role,at:new Date().toISOString(),name:d.last+', '+d.first,shift:d.shift,truck:slot.truck,pad:slot.padMode==='multiple'?'Multiple — Dispatch will advise each load':slot.pad};if(isLate){s.lateReports??={};if(!active&&!s.lateReports[k])return json({error:'No late report to correct'},400);Object.assign(entry,{minutes:active?minutes:s.lateReports[k].minutes,note:active?note:s.lateReports[k].note});s.lateReports[k]=entry}else{s.absences[k]=entry} s.audit.push({...entry,action:isLate?(active?'Late arrival reported':'Late arrival corrected'):(active?'Absence reported':'Absence corrected'),id,day});s.audit=s.audit.slice(-2000);if(enc.encode(JSON.stringify(s)).length>1500000)return json({error:'Database capacity reached'},413);const res=await env.DB.prepare('UPDATE app_state SET data=?,version=version+1 WHERE id=1 AND version=?').bind(JSON.stringify(s),row.version).run();if(res.meta.changes)return json({ok:true});}return json({error:'Concurrent change; try again'},409);
+ }
+ return json({error:'Not found'},404);
+ }catch(e){console.error(e);return json({error:'Request failed. Check database setup or input.'},500)}}};

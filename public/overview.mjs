@@ -1,0 +1,7 @@
+import {daily,dates,relief,padLabel,monthlyAudit,sorted,fullName,today} from './schedule.mjs';
+const keys=['D','N','R','F','O','H','P','T','A'];
+export function overview(states,month,asOf=today()){
+ const regions=states.map((state,i)=>{const id=['SWAPP','NEPA'][i];const days=dates(month).map(day=>{const rows=daily(state,day),counts=Object.fromEntries(keys.map(k=>[k,rows.filter(x=>x.code===k).length]));const pads=Object.create(null);for(const x of rows.filter(x=>['D','N'].includes(x.code))){const name=padLabel(x.s);const p=pads[name]??={D:0,N:0};p[x.code]++}return {day,counts,roster:rows.length,pads,relief:relief(state,day).map(x=>({name:fullName(x.d),truck:x.s.truck,shift:x.d.shift,code:x.code})),groups:Object.fromEntries(keys.map(k=>[k,rows.filter(x=>x.code===k).map(x=>({name:fullName(x.d),shift:x.d.shift,truck:x.s.truck}))]))}});
+ const performance=sorted(state.drivers).filter(d=>d.start<=dates(month).at(-1)&&(!d.terminated||d.terminated>dates(month)[0])).map(d=>{const a=monthlyAudit(state,d,month,asOf);return {name:fullName(d),shift:d.shift,scheduled:a.scheduled,hauling:a.scheduledHauling,training:a.training,absent:a.absentDays,late:a.lateDays,minutes:a.lateMinutes,unknownMinutes:a.unknownLateMinutes}});
+ return {id,days,performance,holidays:(state.holidays||[]).filter(h=>h.date.startsWith(month)).map(h=>({name:h.name,date:h.date,count:h.count}))}});return {month,asOf,regions};
+}
