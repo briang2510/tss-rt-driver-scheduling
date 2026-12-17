@@ -7,6 +7,7 @@ const cookie=(v,max)=>`sched_session=${v}; HttpOnly; Secure; SameSite=Strict; Pa
 async function getRole(req,env){const v=(req.headers.get('Cookie')||'').match(/(?:^|;\s*)sched_session=([^;]+)/)?.[1];if(!v||!env.SESSION_SECRET)return null;const [r,e,s]=v.split('.');if(!['admin','D','N','driver'].includes(r)||!Number.isFinite(+e)||+e<Date.now()||!s)return null;return await equal(s,await sign(`${r}.${e}`,env.SESSION_SECRET),env.SESSION_SECRET)?r:null}
 const str=(v,max=120)=>typeof v==='string'&&v.length<=max;
 const absenceReasons=['Sick','Called off','No call / no show','Excused absence','Unexcused absence','Other','Not specified'];
+const leaveReasons=['Medical','Family','Military','Personal','Bereavement','Parental','Workers compensation','Administrative','Other'];
 const date=v=>str(v,10)&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
 function validate(s){
  if(!s||!Array.isArray(s.drivers)||s.drivers.length>2000||!Array.isArray(s.holidays)||s.holidays.length>2000||!s.overrides||Array.isArray(s.overrides)||typeof s.overrides!=='object')return false;
@@ -40,7 +41,7 @@ export default {async fetch(req,env){try{
   if(env.DRIVER_PASSWORD&&!role)return json({role:null,locked:true});
   const row=await env.DB.prepare('SELECT version,data FROM app_state WHERE id=1').first();const s=JSON.parse(row.data);
   if(role==='admin')return json({...s,trucks:truckCatalog(s),version:row.version,role});
-  const drivers=s.drivers.filter(d=>!d.terminated||d.terminated>today()).map(d=>{const {id,first,last,shift,truck,partner,start,anchor,rotation,reset,secondOff,padMode,pad,padHistory,rotationHistory,truckHistory,terminated,phone}=d;const rest={id,first,last,shift,truck,partner,start,anchor,rotation,reset,secondOff,padMode,pad,padHistory,rotationHistory,truckHistory,terminated};return role===d.shift?{...rest,phone}:rest});
+  const drivers=s.drivers.filter(d=>!d.terminated||d.terminated>today()).map(d=>{const {id,first,last,shift,truck,partner,start,anchor,rotation,reset,secondOff,padMode,pad,padHistory,rotationHistory,truckHistory,terminated,phone}=d;const rest={id,first,last,shift,truck,partner,start,anchor,rotation,reset,secondOff,padMode,pad,padHistory,rotationHistory,truckHistory,terminated,...(d.leavePeriods?{leavePeriods:d.leavePeriods.filter(p=>!p.cancelled).map(({from,to})=>({from,to}))}:{})};return role===d.shift?{...rest,phone}:rest});
   const active=new Set(drivers.map(d=>d.id));const overrides=Object.fromEntries(Object.entries(s.overrides).filter(([k])=>active.has(k.split('|')[0])).map(([k,o])=>[k,{...o,...(o.reliefFor?{reliefFor:true}:{})}]));
   const lateReports=['D','N'].includes(role)?Object.fromEntries(Object.entries(s.lateReports||{}).filter(([k,v])=>k.endsWith('|'+today())&&v.shift===role).map(([k,v])=>[k,{active:v.active,minutes:v.minutes}])):{};
   const absences=['D','N'].includes(role)?Object.fromEntries(Object.entries(s.absences||{}).filter(([k])=>k.endsWith('|'+today())).map(([k,v])=>[k,{active:v.active}])):{};
@@ -53,11 +54,32 @@ export default {async fetch(req,env){try{
   const row=await env.DB.prepare('SELECT version,data FROM app_state WHERE id=1').first();const old=JSON.parse(row.data); if(row.version!==version)return json({error:'Another user changed the schedule. Reload before editing again.'},409);
   // Existing assignments may remain when a truck goes down. Only new/changed assignments must be eligible.
   if(data.trucks!==undefined){const catalog=new Map(truckCatalog(data).map(t=>[truckKey(t.number),t]));const allowed=(number,training=false)=>!number||assignableTruck(catalog.get(truckKey(number)),training);for(const d of data.drivers){const previous=old.drivers.find(x=>x.id===d.id);if((!previous||truckKey(previous.truck)!==truckKey(d.truck))&&!allowed(d.truck))return json({error:'New permanent truck must be running and non-trainer'},400);for(const h of d.truckHistory||[]){if(!(previous?.truckHistory||[]).some(x=>x.from===h.from&&truckKey(x.truck)===truckKey(h.truck))&&!allowed(h.truck))return json({error:'New permanent truck must be running and non-trainer'},400)}}for(const [k,o] of Object.entries(data.overrides)){if(o.truck&&truckKey(old.overrides?.[k]?.truck)!==truckKey(o.truck)){const [id,day]=k.split('|'),d=data.drivers.find(x=>x.id===id);if(!allowed(o.truck,schedule(d,day,data.overrides).code==='T'))return json({error:'New truck override must be running and trainer trucks require training'},400)}}}
-  const next={drivers:data.drivers,holidays:data.holidays,overrides:data.overrides,pads:data.pads??padCatalog(data),trucks:truckCatalog({...data,trucks:data.trucks??old.trucks}),absences:old.absences||{},lateReports:old.lateReports||{},audit:[...(old.audit||[]),{at:new Date().toISOString(),action:'Management schedule update',actor:'Management'}].slice(-2000)};
+  if(old.drivers.some(d=>d.leavePeriods?.length&&!data.drivers.some(x=>x.id===d.id)))return json({error:'Archive drivers with leave history instead of deleting them'},400);
+  const next={drivers:data.drivers.map(d=>{const {leavePeriods,...rest}=d;const prior=old.drivers.find(x=>x.id===d.id)?.leavePeriods;return prior?{...rest,leavePeriods:prior}:rest}),holidays:data.holidays,overrides:data.overrides,pads:data.pads??padCatalog(data),trucks:truckCatalog({...data,trucks:data.trucks??old.trucks}),absences:old.absences||{},lateReports:old.lateReports||{},audit:[...(old.audit||[]),{at:new Date().toISOString(),action:'Management schedule update',actor:'Management'}].slice(-2000)};
   if(enc.encode(JSON.stringify(next)).length>1500000)return json({error:'Database capacity reached; contact administrator.'},413);
   const res=await env.DB.prepare('UPDATE app_state SET data=?,version=version+1 WHERE id=1 AND version=?').bind(JSON.stringify(next),version).run();
   if(!res.meta.changes)return json({error:'Another manager changed the schedule. Reload before editing again.'},409);
   return json({version:version+1});
+ }
+ if(p==='/api/leave'&&req.method==='POST'){
+  if(role!=='admin')return json({error:'Management access required'},403);
+  const {id,leaveId='',action='save',from,to='',reason,note='',reporter}=await req.json();
+  if(!str(id,64)||!str(leaveId,64)||!['save','cancel'].includes(action)||!str(reporter,100)||!reporter.trim()||!str(note,300))return json({error:'Invalid leave details'},400);
+  if(action==='save'&&(!date(from)||!(to===''||date(to)&&to>=from)||!leaveReasons.includes(reason)))return json({error:'Select a valid leave date range and reason'},400);
+  if(action==='cancel'&&!leaveId)return json({error:'Select a leave record to cancel'},400);
+  const newId=crypto.randomUUID();
+  for(let i=0;i<4;i++){const row=await env.DB.prepare('SELECT version,data FROM app_state WHERE id=1').first();const st=JSON.parse(row.data);const d=st.drivers.find(x=>x.id===id);if(!d)return json({error:'Driver not found'},404);
+   d.leavePeriods??=[];const old=d.leavePeriods.find(x=>x.id===leaveId);if(leaveId&&(!old||old.cancelled))return json({error:'Leave record no longer active'},409);
+   if(action==='save'){if(from<d.start||(d.terminated&&(from>=d.terminated||!to||to>=d.terminated)))return json({error:'Leave dates must be within employment'},400);
+    if(d.leavePeriods.some(x=>!x.cancelled&&x.id!==leaveId&&from<=(x.to||'9999-12-31')&&x.from<=(to||'9999-12-31')))return json({error:'Overlapping leave period; edit the existing record instead'},409);
+    if(!old&&d.leavePeriods.length>=2000)return json({error:'Leave history capacity reached'},413);
+   }
+   const at=new Date().toISOString();const entry=action==='cancel'?{...old,cancelled:true,updatedAt:at,updatedBy:reporter.trim(),cancellationNote:note}:{id:old?.id||newId,from,to,reason,note,cancelled:false,createdAt:old?.createdAt||at,createdBy:old?.createdBy||reporter.trim(),updatedAt:at,updatedBy:reporter.trim()};
+   if(old)d.leavePeriods=d.leavePeriods.map(x=>x.id===old.id?entry:x);else d.leavePeriods.push(entry);
+   st.audit??=[];st.audit.push({action:action==='cancel'?'Leave cancelled':old?'Leave updated':'Leave recorded',id,day:entry.from,name:d.last+', '+d.first,reporter:reporter.trim(),role,at,reason:entry.reason,note,leaveId:entry.id,before:old||null,after:entry});st.audit=st.audit.slice(-2000);
+   if(enc.encode(JSON.stringify(st)).length>1500000)return json({error:'Database capacity reached'},413);
+   const result=await env.DB.prepare('UPDATE app_state SET data=?,version=version+1 WHERE id=1 AND version=?').bind(JSON.stringify(st),row.version).run();if(result.meta.changes)return json({ok:true,leaveId:entry.id});
+  }return json({error:'Concurrent change; try again'},409);
  }
  if(['/api/absence','/api/late'].includes(p)&&req.method==='POST'){
   const isLate=p==='/api/late';
