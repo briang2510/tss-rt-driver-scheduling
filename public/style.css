@@ -13,3 +13,5 @@ header{background:#fff;color:#142b43;border-bottom:4px solid #438d3b;padding:18p
 textarea{width:100%;font:inherit;border:1px solid #b8c5d2;border-radius:7px;padding:10px;resize:vertical}input[type=checkbox]{width:auto;margin-right:8px} .truckStatusForm{padding:10px 0} 
 
 #truckPoolForm label:has(input[type=checkbox]),#truckTempForm label:has(input[type=checkbox]),.truckStatusForm label:has(input[type=checkbox]){display:flex;align-items:center;gap:8px;padding:8px 0}input[type=checkbox]{min-height:auto;flex:0 0 auto} 
+
+.LV{background:#e0e7ff;color:#3730a3}

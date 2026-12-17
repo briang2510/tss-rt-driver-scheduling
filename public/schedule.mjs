@@ -1,5 +1,5 @@
 export const weekdays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-export const codes={D:'Day shift',N:'Night shift',R:'Weekly reset',F:'Scheduled day off',O:'Off rotation',H:'Holiday off',P:'Approved time off',T:'Training',A:'Absent',X:'Not on roster'};
+export const codes={D:'Day shift',N:'Night shift',R:'Weekly reset',F:'Scheduled day off',O:'Off rotation',H:'Holiday off',P:'Approved time off',T:'Training',A:'Absent',LV:'On leave',X:'Not on roster'};
 export const MULTIPLE='Multiple — Dispatch will advise each load';
 export function today(){return new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())}
 const utc=s=>Date.parse(s+'T00:00:00Z');
@@ -8,6 +8,7 @@ export function dates(month){const [y,m]=month.split('-').map(Number);return Arr
 export const sorted=drivers=>[...drivers].sort((a,b)=>a.last.localeCompare(b.last)||a.first.localeCompare(b.first));
 export const fullName=d=>`${d.last}, ${d.first}`;
 export const truckKey=t=>(t||'').trim().toUpperCase();
+export const leaveOn=(d,date)=>(d.leavePeriods||[]).find(p=>!p.cancelled&&p.from<=date&&(!p.to||date<=p.to));
 export function schedule(d,date,overrides={}){
  const base={truck:truckAssignment(d,date),...padAssignment(d,date)};
  if(date<d.start||(d.terminated&&date>=d.terminated))return {...base,code:'X'};
@@ -17,30 +18,30 @@ export function schedule(d,date,overrides={}){
  let code=plan.rotation==='21/7'&&cycle>=21?'O':weekday===plan.reset?'R':plan.rotation==='5/2'&&weekday===plan.secondOff?'F':d.shift;
  const o=overrides[d.id+'|'+date]||{};
  if(o.code)code=o.code==='W'?d.shift:o.code;
- return {...base,...o,code};
+ return leaveOn(d,date)?{...base,...o,code:'LV',underlyingCode:code}:{...base,...o,code};
 }
 export const working=s=>s.code==='D'||s.code==='N';
 export const padLabel=s=>s.padMode==='multiple'?MULTIPLE:s.pad||'Not assigned';
 export const absent=(state,id,date)=>Boolean(state.absences?.[id+'|'+date]?.active);
 export function daily(state,date){return sorted(state.drivers).map(d=>{const s=schedule(d,date,state.overrides);return {d,s,code:absent(state,d.id,date)&&['D','N','T'].includes(s.code)?'A':s.code}}).filter(x=>x.code!=='X')}
 export function partners(d,date,drivers,overrides){const s=schedule(d,date,overrides);if(!s.truck)return [];const possible=sorted(drivers.filter(p=>p.id!==d.id&&p.shift!==d.shift&&schedule(p,date,overrides).code!=='X'&&truckKey(schedule(p,date,overrides).truck)===truckKey(s.truck)));const relief=possible.filter(p=>schedule(p,date,overrides).reliefFor);if(relief.length)return relief;const preferred=possible.filter(p=>p.id===d.partner);return preferred.length?preferred:possible;}
-export function relief(state,date){const rows=daily(state,date);return rows.filter(x=>['O','H','P','A'].includes(x.code)&&x.s.truck&&(x.code!=='A'||working(x.s))&&!rows.some(y=>y.d.id!==x.d.id&&y.d.shift===x.d.shift&&working(y.s)&&y.code!=='A'&&truckKey(y.s.truck)===truckKey(x.s.truck)));}
+export function relief(state,date){const rows=daily(state,date);return rows.filter(x=>(['O','H','P','A'].includes(x.code)||(x.code==='LV'&&['D','N','O','H','P'].includes(x.s.underlyingCode)))&&x.s.truck&&(x.code!=='A'||working(x.s))&&!rows.some(y=>y.d.id!==x.d.id&&y.d.shift===x.d.shift&&working(y.s)&&y.code!=='A'&&truckKey(y.s.truck)===truckKey(x.s.truck)));}
 export function conflicts(state,date){const groups={};for(const x of daily(state,date)){if(!working(x.s)||x.code==='A'||!x.s.truck)continue;const k=x.d.shift+'|'+truckKey(x.s.truck);(groups[k]??=[]).push(x)}return Object.values(groups).filter(g=>g.length>1)}
 
 // Monthly audit uses reconstructed schedules and saved attendance reports, not verified attendance.
 export function monthlyAudit(state,d,month,asOf=today()){
  const rows=dates(month).map(day=>{const slot=schedule(d,day,state.overrides),absence=state.absences?.[d.id+'|'+day],late=state.lateReports?.[d.id+'|'+day];return {day,slot,absence,late,code:absence?.active&&['D','N','T'].includes(slot.code)?'A':slot.code}});
  const past=rows.filter(r=>r.day<=asOf), scheduled=past.filter(r=>['D','N','T'].includes(r.slot.code));
- const absentDays=past.filter(r=>r.absence?.active).length,lateDays=past.filter(r=>r.late?.active).length;
- return {rows,scheduled:scheduled.length,scheduledHauling:scheduled.filter(r=>working(r.slot)).length,training:scheduled.filter(r=>r.slot.code==='T').length,absentDays,lateDays,lateMinutes:past.filter(r=>r.late?.active&&Number.isInteger(r.late.minutes)).reduce((sum,r)=>sum+r.late.minutes,0),unknownLateMinutes:past.filter(r=>r.late?.active&&r.late.minutes==null).length,counts:Object.fromEntries(['R','F','O','H','P'].map(c=>[c,past.filter(r=>r.slot.code===c).length]))};
+ const attendanceDays=past.filter(r=>r.slot.code!=='LV');const absentDays=attendanceDays.filter(r=>r.absence?.active).length,lateDays=attendanceDays.filter(r=>r.late?.active).length;
+ return {rows,scheduled:scheduled.length,scheduledHauling:scheduled.filter(r=>working(r.slot)).length,training:scheduled.filter(r=>r.slot.code==='T').length,absentDays,lateDays,lateMinutes:attendanceDays.filter(r=>r.late?.active&&Number.isInteger(r.late.minutes)).reduce((sum,r)=>sum+r.late.minutes,0),unknownLateMinutes:attendanceDays.filter(r=>r.late?.active&&r.late.minutes==null).length,counts:Object.fromEntries(['R','F','O','H','P','LV'].map(c=>[c,past.filter(r=>r.slot.code===c).length]))};
 }
 
 // Recurring pad allocation is independent of the rotation and dated schedule exceptions.
 export function padAssignment(d,date){const event=(d.padHistory||[]).filter(x=>x.from<=date).sort((a,b)=>b.from.localeCompare(a.from))[0];return {pad:event?.pad??d.pad??'',padMode:event?.padMode??d.padMode??'single'}}
 export function padCatalog(state){if(Array.isArray(state.pads))return state.pads;const names=new Set();for(const d of state.drivers){if(d.padMode!=='multiple'&&d.pad)names.add(d.pad);for(const h of d.padHistory||[])if(h.padMode==='single'&&h.pad)names.add(h.pad)}for(const o of Object.values(state.overrides||{}))if(o.pad&&o.padMode!=='multiple')names.add(o.pad);return [...names].sort().map(name=>({name,active:true}))}
-export function availablePool(state,date){return sorted(state.drivers.filter(d=>schedule(d,date,state.overrides).code!=='X'&&(!padAssignment(d,date).pad||padAssignment(d,date).padMode==='multiple')))}
+export function availablePool(state,date){return sorted(state.drivers.filter(d=>!['X','LV'].includes(schedule(d,date,state.overrides).code)&&(!padAssignment(d,date).pad||padAssignment(d,date).padMode==='multiple')))}
 export function setPad(d,date,pad='',padMode='single'){d.padHistory=[...(d.padHistory||[]).filter(x=>x.from<date),{from:date,pad,padMode}]}
-export function allocatePad(state,ids,date,pad='',padMode='single'){if(!ids.length)throw Error('Select at least one driver');if(padMode==='single'&&pad&&!padCatalog(state).some(p=>p.name===pad&&p.active))throw Error('Choose an active pad');const pool=new Set(availablePool(state,date).map(d=>d.id));for(const id of ids){const d=state.drivers.find(x=>x.id===id);if(!d||schedule(d,date,state.overrides).code==='X')throw Error('Driver not on roster on selected date');if(padMode==='single'&&pad&&!pool.has(id))throw Error('Release the existing pad assignment first')}for(const id of ids){const d=state.drivers.find(x=>x.id===id);setPad(d,date,pad,padMode);for(const [key,o] of Object.entries(state.overrides||{})){const [who,when]=key.split('|');if(who===id&&when>=date&&!o.reliefFor){delete o.pad;delete o.padMode;if(!Object.keys(o).length)delete state.overrides[key]}}}}
+export function allocatePad(state,ids,date,pad='',padMode='single'){if(!ids.length)throw Error('Select at least one driver');if(padMode==='single'&&pad&&!padCatalog(state).some(p=>p.name===pad&&p.active))throw Error('Choose an active pad');const pool=new Set(availablePool(state,date).map(d=>d.id));for(const id of ids){const d=state.drivers.find(x=>x.id===id);if(!d||['X','LV'].includes(schedule(d,date,state.overrides).code))throw Error('Driver is not available for allocation on selected date');if(padMode==='single'&&pad&&!pool.has(id))throw Error('Release the existing pad assignment first')}for(const id of ids){const d=state.drivers.find(x=>x.id===id);setPad(d,date,pad,padMode);for(const [key,o] of Object.entries(state.overrides||{})){const [who,when]=key.split('|');if(who===id&&when>=date&&!o.reliefFor){delete o.pad;delete o.padMode;if(!Object.keys(o).length)delete state.overrides[key]}}}}
 export function deactivatePad(state,name,date){state.pads=padCatalog(state);const p=state.pads.find(x=>x.name===name);if(!p)throw Error('Pad not found');p.active=false;for(const d of state.drivers){const current=padAssignment(d,date);const future=(d.padHistory||[]).filter(h=>h.from>date).map(h=>h.padMode==='single'&&h.pad===name?{...h,pad:''}:h);const prior=(d.padHistory||[]).filter(h=>h.from<date);d.padHistory=[...prior,{from:date,pad:current.padMode==='single'&&current.pad===name?'':current.pad,padMode:current.padMode},...future]}for(const [key,o] of Object.entries(state.overrides||{})){if(key.split('|')[1]>=date&&o.pad===name&&o.padMode!=='multiple'){o.pad='';o.padMode='single'}}}
 
 // Recurring plan history: legacy restart records contain only from and reset.
@@ -75,7 +76,7 @@ export function truckByNumber(state,n){return truckCatalog(state).find(t=>truckK
 export const assignableTruck=(t,training=false)=>!!t&&t.status==='Running'&&(training||!t.trainer);
 export function addTrucks(state,raw){state.trucks=truckCatalog(state);const seen=new Set(state.trucks.map(t=>truckKey(t.number)));let count=0;for(const item of raw.split(/[\r\n,;]+/)){const number=truckKey(item.trim().replace(/^"|"$/g,''));if(!number||['TRUCK','TRUCK NUMBER','NUMBER','UNIT'].includes(number)||seen.has(number))continue;if(number.length>120||/[\x00-\x1f]/.test(number))throw Error('Invalid truck number');if(state.trucks.length>=2000)throw Error('Maximum 2000 trucks');state.trucks.push({number,status:'Running',trainer:false,notes:'',expected:'',changed:today(),verified:false});seen.add(number);count++}return count}
 export function setTruck(d,from,number){if(!validDay(from)||from<d.start||(d.terminated&&from>=d.terminated))throw Error('Choose a date while driver is active');d.truckHistory=[...(d.truckHistory||[]).filter(h=>h.from<from),{from,truck:truckKey(number)}];d.partner=''}
-export function truckPool(state,date,number){return sorted(state.drivers.filter(d=>schedule(d,date,state.overrides).code!=='X'&&(!truckAssignment(d,date)||truckKey(truckAssignment(d,date))===truckKey(number))))}
+export function truckPool(state,date,number){return sorted(state.drivers.filter(d=>!['X','LV'].includes(schedule(d,date,state.overrides).code)&&(!truckAssignment(d,date)||truckKey(truckAssignment(d,date))===truckKey(number))))}
 export function allocateTruck(state,ids,date,number){const t=truckByNumber(state,number);if(!assignableTruck(t))throw Error('Select a running non-trainer truck');if(!ids.length)throw Error('Check at least one driver');const ds=ids.map(id=>state.drivers.find(d=>d.id===id));if(ds.some(d=>!d||!truckPool(state,date,number).some(p=>p.id===d.id)))throw Error('Release existing permanent assignment first');for(const sh of ['D','N']){const selected=ds.filter(d=>d.shift===sh);const existing=state.drivers.filter(d=>d.shift===sh&&schedule(d,date,state.overrides).code!=='X'&&truckKey(truckAssignment(d,date))===truckKey(number));if(new Set([...selected,...existing].map(d=>d.id)).size>1)throw Error('Only one permanent driver per shift in this pool')}
  for(const d of ds)setTruck(d,date,number);
 }
