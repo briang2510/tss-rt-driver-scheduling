@@ -10,3 +10,29 @@ test('pad catalog and effective allocation history persist; public can see assig
 test('server accepts and returns 5/2 schedule plans, rejects duplicate off days and unauthorized edits',async()=>{const admin=await login('admin','test-admin');let a=await (await req('state','GET',undefined,admin)).json();a.drivers[0].rotationHistory=[{from:today(),rotation:'5/2',anchor:today(),reset:5,secondOff:6}];assert.equal((await req('state','PUT',{version:a.version,data:a})).status,403);assert.equal((await req('state','PUT',{version:a.version,data:a},admin)).status,200);const pub=await (await req('state')).json();assert.equal(pub.drivers[0].rotationHistory[0].rotation,'5/2');a=await (await req('state','GET',undefined,admin)).json();a.drivers[0].rotationHistory[0].secondOff=5;assert.equal((await req('state','PUT',{version:a.version,data:a},admin)).status,400);a.drivers[0].rotationHistory=[];a.drivers[0].rotation='5/2';a.drivers[0].reset=5;a.drivers[0].secondOff=6;assert.equal((await req('state','PUT',{version:a.version,data:a},admin)).status,200);assert.equal((await (await req('state')).json()).drivers[0].secondOff,6)});
 
 test('truck inventory persistence, protected maintenance details, history and unavailable assignment validation',async()=>{const admin=await login('admin','test-admin'),lead=await login('D','test-lead');let a=await (await req('state','GET',undefined,admin)).json();a.trucks=[{number:'101',status:'Down for Service',trainer:false,notes:'Private shop note',expected:'',changed:today(),verified:true},{number:'102',status:'Running',trainer:true,notes:'Trainer',expected:'',changed:today(),verified:true},{number:'103',status:'Running',trainer:false,notes:'',expected:'',changed:today(),verified:true}];assert.equal((await req('state','PUT',{version:a.version,data:a},lead)).status,403);assert.equal((await req('state','PUT',{version:a.version,data:a},admin)).status,200);a=await (await req('state','GET',undefined,admin)).json();assert.equal(a.trucks[0].notes,'Private shop note');const l=await (await req('state','GET',undefined,lead)).json();assert.equal(l.trucks[0].notes,undefined);assert.equal((await (await req('state')).json()).trucks,undefined);a.drivers[0].truckHistory=[{from:today(),truck:'102'}];assert.equal((await req('state','PUT',{version:a.version,data:a},admin)).status,400);a.drivers[0].truckHistory=[{from:today(),truck:'103'}];assert.equal((await req('state','PUT',{version:a.version,data:a},admin)).status,200);a=await (await req('state','GET',undefined,admin)).json();assert.equal(a.drivers[0].truckHistory[0].truck,'103');assert.equal(a.trucks[0].status,'Down for Service');assert.ok(a.audit.length);});
+
+test('management backfills missed attendance, validates dates and protects confidential absence reasons',async()=>{
+ const admin=await login('admin','test-admin'),lead=await login('D','test-lead');
+ let s=await (await req('state','GET',undefined,admin)).json();
+ const past=new Date(Date.parse(today())-86400000).toISOString().slice(0,10);
+ const future=new Date(Date.parse(today())+86400000).toISOString().slice(0,10);
+ s.overrides['b|'+past]={code:'W'};s.overrides['b|'+future]={code:'W'};
+ assert.equal((await req('state','PUT',{version:s.version,data:s},admin)).status,200);
+ const record={id:'b',day:past,active:true,reporter:'Manager',reason:'No call / no show',note:'No notification recorded'};
+ assert.equal((await req('absence','POST',record,lead)).status,400);
+ assert.equal((await req('absence','POST',{...record,day:future},admin)).status,400);
+ assert.equal((await req('absence','POST',{...record,reason:'Invalid'},admin)).status,400);
+ assert.equal((await req('absence','POST',record,admin)).status,200);
+ assert.equal((await req('absence','POST',record,admin)).status,409);
+ let a=await (await req('state','GET',undefined,admin)).json();
+ const k='b|'+past;
+ assert.equal(a.absences[k].reason,record.reason);assert.equal(a.absences[k].note,record.note);
+ assert.equal(a.absences[k].role,'admin');assert.equal(a.drivers.find(d=>d.id==='b').rotation,'6/1');
+ assert.deepEqual((await (await req('state')).json()).absences,{});
+ assert.equal((await req('absence','POST',{...record,active:false},admin)).status,200);
+ assert.equal((await req('absence','POST',{...record,reason:'Sick',note:''},admin)).status,200);
+ a=await (await req('state','GET',undefined,admin)).json();
+ assert.equal(a.absences[k].reason,'Sick');assert.ok(a.audit.some(e=>e.id==='b'&&e.day===past&&e.reason==='No call / no show'));
+ assert.equal((await req('late','POST',{id:'b',day:past,active:true,reporter:'Manager',minutes:22,note:'Arrival recorded'},admin)).status,200);
+ assert.equal((await req('late','POST',{id:'b',day:past,active:true,reporter:'Manager',minutes:22},admin)).status,409);
+});
