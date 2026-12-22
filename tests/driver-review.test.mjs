@@ -46,3 +46,58 @@ test('regional audit history requires management, an active reviewer and a curre
  assert.equal(JSON.parse(result.record).reviewer.name,entry.name)
  assert.equal(db.prepare('SELECT version FROM app_state').get().version,2)
 })
+
+test('Chad reviews each attendance exception independently before signing a driver, including in a group',async()=>{
+ const add=async name=>(await (await request({action:'add',name,title:'Fleet Operations Manager'})).json()).id
+ const manager=await add('Filing Reviewer'),chad=await add('Chad Kerns')
+ const id=crypto.randomUUID()
+ const coverage=drivers.map(d=>({id:d.id,name:d.first+' '+d.last}))
+ const exceptions=[0,0,1].map((i,j)=>({...coverage[i],date:'2025-02-0'+(j+1),reason:j?'Scheduled shift without matching work':'Called off',attendanceType:j?'':'Called off',note:'Dispatch record '+j,decision:'Data unavailable'}))
+ const body={id,mode:'both',scope:'Both shifts',action:'finalize',from:'2025-02-01',to:'2025-02-03',version:2,manager,coverage,exceptions,sources:[{file:'example.csv'}],changes:[],checks:[]}
+ assert.equal((await request(body)).status,200)
+ const directory=async()=> (await (await request(null,cookie,'?view=drivers')).json()).audits.find(a=>a.id===id).drivers
+ const task={action:'revise',id,revision:0,kind:'attendance',driverId:'d0',index:0,value:'Entry reviewed',manager:chad,reason:'Dispatch file reviewed'}
+ const sign={...task,kind:'signoff',index:-1,value:'Audit reviewed'}
+ const post=async change=>(await request(change)).status
+ assert.deepEqual((await directory()).map(d=>d.pending),[2,1])
+ assert.equal(await post({...task,manager}),403)
+ assert.equal(await post({...task,driverId:'d1'}),400)
+ assert.equal(await post(sign),409)
+ assert.equal(await post(task),200)
+ assert.equal(await post({...sign,revision:1}),409)
+ assert.equal(await post({...task,index:1,revision:1}),200)
+ assert.equal(await post({...sign,revision:2}),200)
+ const done=await directory()
+ assert.ok(done[0].signed)
+ assert.equal(done[1].signed,null)
+ assert.equal(await post({...task,revision:3,kind:'schedule',value:'Verified work',manager}),200)
+ const edited=await directory()
+ assert.equal(edited[0].signed,null)
+ assert.equal(edited[0].pending,1)
+ assert.equal(await post({...task,revision:3}),409)
+ assert.equal(await post({...task,revision:4}),200)
+ assert.equal(await post({action:'retire',manager:chad}),200)
+ assert.equal(await post({...sign,revision:5}),409)
+})
+
+test('driver list pages include older group records and keep identical names separate by roster ID',async()=>{
+ const add=db.prepare('INSERT INTO rt_reviews VALUES(?,?,?,?,?,?,?)')
+ for(let i=0;i<107;i++){
+  const a={coverage:[{id:'alpha',name:'Example Driver'},{id:'beta',name:'Example Driver'}],checks:[],exceptions:[]}
+  add.run('group-'+i,'2025-02-01T12:00:00Z','Reviewer','Group','2025-01-01','2025-01-31',JSON.stringify(a))
+ }
+ const seen=new Set()
+ let cursor=''
+ for(let k=0;k<6;k++){
+  const page=await (await request(null,cookie,'?view=drivers'+cursor)).json()
+  for(const a of page.audits)if(a.id.startsWith('group-')){
+   assert.deepEqual(a.drivers.map(x=>x.id),['alpha','beta'])
+   assert.ok(!seen.has(a.id))
+   seen.add(a.id)
+  }
+  if(!page.more)break
+  const last=page.audits.at(-1)
+  cursor='&before='+encodeURIComponent(last.created)+'&lastId='+encodeURIComponent(last.id)
+ }
+ assert.equal(seen.size,107)
+})

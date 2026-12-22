@@ -1,3 +1,4 @@
+import {driverReviews,isChad} from './public/audit-review.mjs'
 import {schedule,today,padCatalog,truckCatalog,truckStatuses,truckKey,assignableTruck,truckAssignment} from './public/schedule.mjs';
 const json=(x,status=200,headers={})=>new Response(JSON.stringify(x),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 const enc=new TextEncoder();
@@ -45,6 +46,21 @@ export default {async fetch(req,env){try{
   await db.prepare('CREATE TABLE IF NOT EXISTS rt_reviews (id TEXT PRIMARY KEY,created TEXT NOT NULL,auditor TEXT NOT NULL,scope TEXT NOT NULL,start TEXT NOT NULL,finish TEXT NOT NULL,record TEXT NOT NULL)').run()
   await db.prepare('CREATE TABLE IF NOT EXISTS rt_review_changes (audit_id TEXT NOT NULL,revision INTEGER NOT NULL,entry TEXT NOT NULL,PRIMARY KEY(audit_id,revision))').run()
   if(req.method==='GET'){
+   if(url.searchParams.get('view')==='drivers'){
+    // Page by filing time, not by driver name. No compressed reports or full source logs in this listing.
+    const cursor=url.searchParams.get('before')||'',lastId=url.searchParams.get('lastId')||''
+    const result=await db.prepare(`SELECT id,created,scope,start,finish,auditor,
+     json_extract(record,'$.coverage') AS coverage,
+     (SELECT json_group_array(json_object('id',e.value->>'id','name',e.value->>'name','reason',e.value->>'reason','attendanceType',e.value->>'attendanceType','decision',e.value->>'decision')) FROM json_each(record,'$.exceptions') e) AS exceptions,
+     (SELECT json_group_array(json_object('name',c.value->>'name')) FROM json_each(record,'$.checks') c) AS checks,
+     (SELECT json_group_array(json_object('kind',entry->>'kind','index',entry->>'index','driverId',entry->>'driverId','value',entry->>'value','saved',entry->>'saved')) FROM (SELECT entry FROM rt_review_changes WHERE audit_id=r.id ORDER BY revision)) AS revisions
+     FROM rt_reviews r WHERE ?='' OR (created,id)<(?,?) ORDER BY created DESC,id DESC LIMIT 30`).bind(cursor,cursor,lastId).all()
+    const audits=result.results.map(({coverage,exceptions,checks,revisions,...row})=>{
+     const list=driverReviews({coverage:JSON.parse(coverage||'[]'),exceptions:JSON.parse(exceptions),checks:JSON.parse(checks)},JSON.parse(revisions))
+     return {...row,drivers:list.map(d=>({id:d.id,name:d.name,pending:d.pending,required:d.required.length,signed:d.signed?.saved||null}))}
+    })
+    return json({audits,more:audits.length===30})
+   }
    const id=url.searchParams.get('id')
    if(id){
     const row=await db.prepare('SELECT * FROM rt_reviews WHERE id=?').bind(id).first()
@@ -80,14 +96,30 @@ export default {async fetch(req,env){try{
    const original=await db.prepare('SELECT record FROM rt_reviews WHERE id=?').bind(id).first()
    if(!original)return json({error:'Audit not found'},404)
    const audit=JSON.parse(original.record)
+   let driverId=null
+   if(kind==='attendance'||kind==='signoff'){
+    if(!isChad(m.name))return json({error:'Select Chad Kerns from the active management roster for this review.'},403)
+    const entries=(await db.prepare('SELECT entry FROM rt_review_changes WHERE audit_id=? ORDER BY revision').bind(id).all()).results
+    if(entries.length!==revision)return json({error:'Audit changed. Reopen the latest version before reviewing.'},409)
+    const person=driverReviews(audit,entries.map(e=>JSON.parse(e.entry))).find(d=>d.id===body.driverId)
+    if(!person)return json({error:'Driver not in this audit.'},400)
+    driverId=person.id
+    if(kind==='attendance'){
+     const target=person.required.find(e=>e.index===index)
+     if(!target||target.review||value!=='Entry reviewed')return json({error:'Choose a pending attendance entry for this driver.'},400)
+    }else if(person.pending||person.signed||index!==-1||value!=='Audit reviewed'){
+     return json({error:'Each attendance entry requires review before driver sign-off. Check the latest version.'},409)
+    }
+   }
    const scheduleEntry=kind==='schedule',item=(scheduleEntry?audit.exceptions:audit.checks)?.[index]
    const allowed=scheduleEntry?['Approved off','Unapproved off','Schedule correction','Verified work','Data unavailable']:['Pending','Awaiting explanation','Dispatch review','Work verified','Record corrected','Resolved']
-   if(!['schedule','interval','note','review'].includes(kind))return json({error:'Unknown change type'},400)
+   if(!['schedule','interval','note','review','attendance','signoff'].includes(kind))return json({error:'Unknown change type'},400)
    if(['schedule','interval'].includes(kind)){
     if(!Number.isInteger(index)||index<0||!item||!allowed.includes(value))return json({error:'Invalid finding or decision'},400)
-    if(scheduleEntry&&['Approved off','Unapproved off'].includes(value)&&!['Approved off','Unapproved off'].includes(item.decision)&&!/^Absence on roster|^Scheduled shift without matching work/.test(item.reason||''))return json({error:'This exception is not a time-off decision.'},400)
-   }else if(index!==-1)return json({error:'Invalid review reference'},400)
-   const change={kind,index,value:value.trim(),reason:reason.trim(),reviewer:{id:m.id,name:m.name,title:m.title},saved:now,revision:revision+1}
+    if(scheduleEntry&&Array.isArray(item.options)&&!item.options.includes(value))return json({error:'Select a decision allowed for this exception.'},400)
+    if(scheduleEntry&&!Array.isArray(item.options)&&['Approved off','Unapproved off'].includes(value)&&!['Approved off','Unapproved off'].includes(item.decision)&&!/^Absence on roster|^Scheduled shift without matching work/.test(item.reason||''))return json({error:'This exception is not a time-off decision.'},400)
+   }else if(kind!=='attendance'&&index!==-1)return json({error:'Invalid review reference'},400)
+   const change={kind,index,driverId,value:value.trim(),reason:reason.trim(),reviewer:{id:m.id,name:m.name,title:m.title},saved:now,revision:revision+1}
    const put=await db.prepare('INSERT OR IGNORE INTO rt_review_changes(audit_id,revision,entry) SELECT ?,?,? WHERE (SELECT COALESCE(MAX(revision),0) FROM rt_review_changes WHERE audit_id=?)=? AND EXISTS(SELECT 1 FROM rt_auditors WHERE id=? AND retired IS NULL)').bind(id,revision+1,JSON.stringify(change),id,revision,m.id).run()
    return put.meta.changes?json(change):json({error:'The audit or reviewer changed. Reopen History and review the latest version before saving.'},409)
   }
