@@ -357,7 +357,7 @@ export function mountAudit(host,state,region,api,verify){
  ` <section class="ui" id="setup"><h2>RT Driver Audit</h2>
  <h3>1. Choose the audit</h3>
  <div class="row" id="modes"><button data-mode="one">Individual</button><button data-mode="D">Day shift</button><button data-mode="N">Night shift</button><button data-mode="both">Group • both shifts</button></div>
- <div class="row"><label id="pickDriver" hidden>Driver<select id="who"></select></label><label>Reviewer<select id="manager"><option value="">Select your name</option></select></label><label>From<input type="date" id="from"></label><label>To<input type="date" id="to"></label><button id="week" class="alt">Week of From</button><button id="month" class="alt">Month of From</button></div>
+ <div class="row"><label>Find a driver<input type="search" id="driverSearch" placeholder="Name or truck number" autocomplete="off"></label><label id="pickDriver">Driver being audited<select id="who" aria-describedby="scopeHint"></select></label></div><p id="scopeHint" role="status"></p><div class="row"><label>Reviewer<select id="manager"><option value="">Select your name</option></select></label><label>From<input type="date" id="from"></label><label>To<input type="date" id="to"></label><button id="week" class="alt">Week of From</button><button id="month" class="alt">Month of From</button></div>
  <p>Dates are inclusive Eastern shift start dates. Each driver’s schedule check begins at their active roster anchor or the selected start, whichever is later. Include the next day in overnight exports.</p>
  <details id="manage"><summary>Management roster • add or deactivate a reviewer</summary>
  <div class="row"><label>Full name<input id="addName" maxlength="100"></label><label>Job title<input id="addTitle" maxlength="130"></label><button id="add">Add reviewer</button><button id="retire" class="alt">Deactivate selected reviewer</button></div>
@@ -401,7 +401,26 @@ export function mountAudit(host,state,region,api,verify){
  const error=e=>{$('err').textContent=e.message||String(e);$('err').scrollIntoView({block:'nearest'})}
  const call=(data)=>api('driver-audit','POST',data)
  const roster=sorted(state.drivers)
- $('who').innerHTML='<option value="">Select driver</option>'+roster.map(d=>'<option value="'+esc(d.id)+'">'+esc(fullName(d))+' • '+esc(d.shift)+' • '+esc(d.anchor||'No anchor')+(d.terminated?' • inactive':'')+'</option>').join('')
+ function driverOptions(){
+  const q=key(v('driverSearch')).replaceAll(',','').split(' ').filter(Boolean)
+  const options=roster.filter(d=>{
+   const text=key([d.first,d.last,d.truck].join(' '))
+   return q.every(term=>text.includes(term))
+  })
+  $('who').innerHTML='<option value="">'+(options.length?'Select a driver ('+options.length+')':roster.length?'No matching drivers':'No drivers on regional roster')+'</option>'+options.map(d=>'<option value="'+esc(d.id)+'">'+esc(fullName(d))+' • '+(d.shift==='D'?'Day':'Night')+' • Truck '+esc(d.truck||'unassigned')+' • Anchor '+esc(d.anchor||'unknown')+(d.terminated?' • inactive':'')+'</option>').join('')
+ }
+ function chooseMode(next){
+  mode=next
+  if(mode!=='one'){$('driverSearch').value='';driverOptions()}
+  for(const b of $('modes').children)b.setAttribute('aria-pressed',String(mode===b.dataset.mode))
+  $('shift').value=['D','N'].includes(mode)?mode:''
+  $('who').required=mode==='one'
+  const driver=roster.find(d=>d.id===v('who'))
+  $('scopeHint').textContent=driver?'Individual audit for '+fullName(driver):mode==='one'?'Select a driver from the list before running the audit.':(mode?label[mode]+' selected. ':'')+'Choosing a driver starts an individual audit.'
+ }
+ chooseMode('')
+ $('driverSearch').oninput=()=>{driverOptions();chooseMode('one')}
+ $('who').onchange=()=>chooseMode('one')
  for(const id of ['from','to'])$(id).max=today()
  for(const id of ['week','month'])$(id).onclick=()=>{
   const d=new Date(v('from')||today())
@@ -411,10 +430,8 @@ export function mountAudit(host,state,region,api,verify){
  }
  $('modes').onclick=e=>{
   if(!e.target.dataset.mode)return
-  mode=e.target.dataset.mode
-  for(const b of $('modes').children)b.setAttribute('aria-pressed',String(mode===b.dataset.mode))
-  $('pickDriver').hidden=mode!=='one'
-  $('shift').value=['D','N'].includes(mode)?mode:''
+  chooseMode(e.target.dataset.mode)
+  if(mode==='one')$('who').focus()
  }
  async function loadRoster(selected=''){
   const data=await api('driver-audit')
@@ -479,8 +496,7 @@ export function mountAudit(host,state,region,api,verify){
  $('clear').onclick=()=>{
   if(batch&&!finalized&&!confirm('Discard this unsaved audit and reviews?'))return
   reset();$('eld').value=$('trip').value=$('manager').value=$('who').value=$('to').value=$('from').value='';mode=''
-  for(const b of $('modes').children)b.removeAttribute('aria-pressed')
-  $('pickDriver').hidden=true;$('past').textContent='';names=files=null
+  chooseMode('');$('past').textContent='';names=files=null
  }
  $('run').onclick=async()=>{
   if(busy||batch)return
