@@ -1,3 +1,4 @@
+import {sourceRequest,verifyManifest} from './audit-sources.mjs'
 import {driverReviews,isChad} from './public/audit-review.mjs'
 import {schedule,today,padCatalog,truckCatalog,truckStatuses,truckKey,assignableTruck,truckAssignment} from './public/schedule.mjs';
 const json=(x,status=200,headers={})=>new Response(JSON.stringify(x),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
@@ -28,6 +29,10 @@ export default {async fetch(req,env){try{
  const url=new URL(req.url),p=url.pathname;if(!p.startsWith('/api/'))return env.ASSETS.fetch(req);
  if(req.method!=='GET'&&req.headers.get('Origin')!==url.origin)return json({error:'Invalid request origin'},403);
  let role=await getRole(req,env);
+ if(p==='/api/audit-sources'){
+  if(role!=='admin')return json({error:'Management sign-in required'},403)
+  return await sourceRequest(req,env)
+ }
  if(p==='/api/login'&&req.method==='POST'){
   if(!env.SESSION_SECRET||env.SESSION_SECRET.length<32)return json({error:'Administrator must configure a session secret'},503);
   const {role:r,password}=await req.json();const target={admin:env.ADMIN_PASSWORD,D:env.DAY_LEAD_PASSWORD,N:env.NIGHT_LEAD_PASSWORD,driver:env.DRIVER_PASSWORD}[r];
@@ -128,6 +133,7 @@ export default {async fetch(req,env){try{
   if(body.exceptions.some(x=>!x||!valid(x.note,1000)||!['Approved off','Unapproved off','Schedule correction','Verified work','Data unavailable'].includes(x.decision)))return json({error:'Complete every schedule review and evidence note.'},400)
   const row=await db.prepare('SELECT version FROM app_state WHERE id=1').first()
   if(row.version!==body.version)return json({error:'Schedule changed. Start a new audit with the latest roster.'},409)
+  if(!await verifyManifest(db,body.sources))return json({error:'Source references do not match the regional catalog. Refresh and run again.'},409)
   const record=JSON.stringify({...body,reviewer:{id:m.id,name:m.name,title:m.title},saved:now})
   if(enc.encode(record).length>950000)return json({error:'Review is too large. Split the date range.'},413)
   const result=await db.prepare('INSERT OR IGNORE INTO rt_reviews(id,created,auditor,scope,start,finish,record) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?) AND EXISTS(SELECT 1 FROM rt_auditors WHERE id=? AND retired IS NULL)').bind(body.id,now,m.name+' — '+m.title,body.scope,body.from,body.to,record,body.version,m.id).run()
