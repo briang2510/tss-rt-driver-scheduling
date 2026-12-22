@@ -9,6 +9,7 @@
     "html_handling": "none",
     "not_found_handling": "none"
   },
+  "r2_buckets": [{ "binding": "AUDIT_FILES" }],
   "d1_databases": [
     {
       "binding": "DB",

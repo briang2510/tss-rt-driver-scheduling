@@ -1,3 +1,4 @@
+import {mountLibrary} from './source-library.mjs'
 import {driverReviews,isChad} from './audit-review.mjs'
 import {schedule,sorted,fullName,codes,absent,leaveOn,timeOffOn,rotationPlan,today} from './schedule.mjs'
 const clean=x=>String(x??'').trim().replace(/\s+/g,' '), key=x=>clean(x).toLowerCase(),
@@ -61,7 +62,7 @@ async function workbook(file){
 }
 const zone=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'})
 const local=t=>zone.format(t*1000), date=t=>local(t).slice(0,10), hour=t=>+local(t).slice(11,13)
-function stamp(input){
+export function stamp(input){
  let s=clean(input),z=s.match(/ E([DS])T$/i)?.[1]?.toUpperCase()
  s=s.replace(/ E[DS]T$/i,'')
  const wall=/^\d+(\.\d+)?$/.test(s)?Math.round((+s-25569)*86400):Date.parse(s+' UTC')/1000
@@ -79,7 +80,7 @@ export async function read(file,kind){
  const sheets=/\.xlsx$/i.test(file.name)?await workbook(file):[csv(await file.text())]
  const data=[]
  let recognized=false
- for(const rows of sheets){
+ for(const [sheet,rows] of sheets.entries()){
   const i=rows.findIndex(row=>row.map(key).includes(kind==='eld'?'status':'end location'))
   if(i<0)continue
   const h=rows[i].map(key)
@@ -87,7 +88,7 @@ export async function read(file,kind){
   recognized=true
   let driver='',day='',vehicle=''
   for(let j=i+1;j<rows.length;j++){
-   const row=rows[j],get=k=>clean(row[h.indexOf(k)]),src=file.name+' · row '+(j+1)
+   const row=rows[j],get=k=>clean(row[h.indexOf(k)]),src=file.name+(sheets.length>1?' · worksheet '+(sheet+1):'')+' · row '+(j+1)
    if(!row.some(Boolean))continue
    try{
     if(kind==='trip'){
@@ -135,7 +136,8 @@ export function audit(eld,trips,state,shop,rest=6){
   if(!idx.has(id))idx.set(id,[])
   idx.get(id).push(t)
  }
- for(const r of distinct(eld)){
+ const uniqueLogs=distinct(eld)
+ for(const r of uniqueLogs){
   if(!groups.has(r.name))groups.set(r.name,[])
   groups.get(r.name).push(r)
  }
@@ -202,7 +204,7 @@ export function audit(eld,trips,state,shop,rest=6){
   }
   if(begin>=0)finish()
  }
- return {out:out.sort((a,b)=>a.start-b.start),unmatched:all.filter(t=>!used.has(t)),duplicates:eld.length-distinct(eld).length+trips.length-all.length}
+ return {out:out.sort((a,b)=>a.start-b.start),unmatched:all.filter(t=>!used.has(t)),duplicates:eld.length-uniqueLogs.length+trips.length-all.length}
 }
 
 
@@ -289,7 +291,7 @@ export function inspectShift(r,config={},reviews=new Map()){
   pre:reliable&&first?Math.max(0,first.start-r.start):null,between:reliable&&first?sum(trips.slice(1).map((x,i)=>x.start-trips[i].end)):null}
 }
 
-const driverName=d=>person(d.first+' '+d.last)
+export const driverName=d=>person(d.first+' '+d.last)
 const plusDay=d=>new Date(Date.parse(d)+86400000).toISOString().slice(0,10)
 export function reconcile(state,logs,trips,out,{mode,driver,from,to}){
  const roster=state.drivers.filter(d=>mode!=='one'||d.id===driver)
@@ -452,7 +454,7 @@ function archivePacket(a,original,revisions){
  const people=driverReviews(a,revisions)
  const status=people.length?'<h3>Chad Kerns • review status</h3>'+table('Driver|Attendance entries reviewed|Driver audit',people.map(d=>[display(d.name),d.required.length?(d.required.length-d.pending)+' of '+d.required.length:'None required',d.signed?'Reviewed • '+esc(eastern(d.signed.saved)):'Pending']))+'<small>Review means the item was examined. It does not establish misconduct or approve a payroll adjustment. Attribution uses the selected management roster name.</small>':''
  return status+supplement+stamp+original+'<h3>Source verification</h3><p>Match these SHA-256 fingerprints to the retained exports. The manifest covers the upload batch. Keep the original files and signed copy separately.</p>'+
- a.sources.map((s,i)=>'<div class="entry">File '+(i+1)+' • '+esc(s.bytes??'Unknown')+' bytes<small>'+esc(s.sha256||'Fingerprint unavailable')+'</small></div>').join('')
+ a.sources.map((s,i)=>'<div class="entry">File '+(i+1)+' • '+esc(s.bytes??'Unknown')+' bytes'+(s.library?' • regional library · '+esc(s.importer)+' · '+esc(eastern(s.imported)):'')+'<small>'+esc(s.sha256||'Fingerprint unavailable')+'</small></div>').join('')
 }
 
 export function mountAudit(host,state,region,api,verify){
@@ -496,14 +498,14 @@ export function mountAudit(host,state,region,api,verify){
  <details id="manage"><summary>Management roster • add or deactivate a reviewer</summary>
  <div class="row"><label>Full name<input id="addName" maxlength="100"></label><label>Job title<input id="addTitle" maxlength="130"></label><button id="add">Add reviewer</button><button id="fillChad" class="alt">Fill Chad Kerns</button><button id="retire" class="alt">Deactivate selected reviewer</button></div>
  <p>Only active names can be selected. Selection records who claimed the review under the regional management login. It does not verify personal identity.</p></details>
- <h3>2. Upload Samsara records</h3>
+ <h3>2. Choose Samsara records</h3><p>Upload CSV or Excel (.xlsx) files, use saved records, or combine both.</p>
 `+
  '<div class="row"><label>Hours of Service<input multiple type="file" accept=".csv,.xlsx" id="eld"></label><label>Trip History<input multiple type="file" accept=".csv,.xlsx" id="trip"></label></div>'+
- '<div class="row"><label>Exact shop names, separated by ;<input id="shop" value="'+(region==='swapp'?'Barnesville Yard':'')+'"></label><label>New shift after rest (hours)<input type="number" id="rest" min="1" max="24" value="6"></label><button id="run">Run audit</button><button class="alt" id="clear">Clear files</button></div><p id="err" role="status"></p></section>'+
+ '<div id="library"></div><div class="row"><label>Exact shop names, separated by ;<input id="shop" value="'+(region==='swapp'?'Barnesville Yard':'')+'"></label><label>New shift after rest (hours)<input type="number" id="rest" min="1" max="24" value="6"></label><button id="savedRun">Run audit with saved records</button><button class="alt" id="run">Run one-time audit</button><button class="alt" id="clear">Clear setup</button></div><p id="err" role="status"></p></section>'+
  '<section id="mismatch" hidden class="ui"></section><section id="controls" class="ui" hidden><input type="hidden" id="shift">'+
  '<details><summary>Review levels in minutes • all intervals shown</summary><div class="row">'+['Routine through','Monitor through','Review through','Extended through'].map((l,i)=>'<label>'+l+'<input id="t'+i+'" type="number" min="0" value="'+[20,30,60,120][i]+'"></label>').join('')+' Priority review above the last limit</div></details>'+
  '<details><summary>Full-shift review settings and locations</summary><p>Flag intervals longer than the limits below, in minutes. Shorter intervals are still shown. The first shop level sets the return limit. A trip gap alone cannot establish whether the vehicle remained parked.</p><div class="row">'+['Before first trip','Between trips','Unclassified or review stop','Outside standard shift'].map((l,i)=>'<label>'+l+'<input id="limit'+i+'" type="number" min="0" value="'+[45,90,30,30][i]+'"></label>').join('')+'</div><p>Enter exact Samsara location names or addresses separated by semicolons. Shop names are already included. Unlisted stops need context.</p><div class="row"><label>Other work locations<input id="sites"></label><label>Locations to review<input id="watch"></label></div></details>'+
- '<input type="hidden" id="author"><input type="hidden" id="position"><h3>4. Review findings below, then preview</h3><p>Finalizing saves the printable report including selected exhibits, evidence references and decision history in the regional management database. The original uploads stay in this browser. Save the printed PDF and retain the original exports separately.</p><div class="row"><label>Print layout<select id="layout"><option>Summary and shifts</option><option>Summary only</option><option>Include event history</option></select></label><button id="previewBtn">Preview report</button><button id="finalize" hidden>Finalize and save</button><button id="print" hidden>Print / Save PDF</button></div><p id="saved"></p></section><div id="preview" hidden class="ui"></div><div id="report"></div><article id="paper">Use RT Driver Audit to review and finalize the statement before printing.</article>'
+ '<input type="hidden" id="author"><input type="hidden" id="position"><h3>4. Review findings below, then preview</h3><p>Finalizing saves the printable report including selected exhibits, evidence references and decision history in the regional management database. Only files explicitly saved to the library are stored there. Keep any one-time exports and signed copies separately.</p><div class="row"><label>Print layout<select id="layout"><option>Summary and shifts</option><option>Summary only</option><option>Include event history</option></select></label><button id="previewBtn">Preview report</button><button id="finalize" hidden>Finalize and save</button><button id="print" hidden>Print / Save PDF</button></div><p id="saved"></p></section><div id="preview" hidden class="ui"></div><div id="report"></div><article id="paper">Use RT Driver Audit to review and finalize the statement before printing.</article>'
  const bottom=document.createElement('div')
  bottom.innerHTML=` <section class="ui" id="driverDirectory">
  <div class="row"><h2>Audit history by driver</h2><button id="refreshDirectory" class="alt">Refresh history</button></div>
@@ -836,26 +838,49 @@ export function mountAudit(host,state,region,api,verify){
  $('clear').onclick=()=>{
   if(batch&&!finalized&&!confirm('Discard this unsaved audit and reviews?'))return
   reset();$('eld').value=$('trip').value=$('manager').value=$('who').value=$('to').value=$('from').value='';mode=''
-  chooseMode('');names=files=null
+  chooseMode('');names=files=null;library.clearReadiness();$('libResult').textContent=$('libStatus').textContent=''
  }
- $('run').onclick=async()=>{
+ const library=mountLibrary({$,v,region,roster,state,esc,table,date,stamp,driverName,read,fingerprint,
+  selectDriver:d=>{
+   $('driverSearch').value='';driverOptions();$('who').value=d.id;chooseMode('one')
+   $('scopeHint').scrollIntoView({block:'center'})
+  },
+  task:async fn=>{
+   if(busy||batch)return
+   busy=true;freeze(true);$('clear').disabled=true
+   try{await library.initial;await verify();await fn()}
+   catch(e){error(e)}
+   finally{busy=false;freeze(false);$('clear').disabled=false}
+  }
+ })
+ $('run').onclick=()=>runAudit(false)
+ $('savedRun').onclick=()=>runAudit(true)
+ async function runAudit(saved){
   if(busy||batch)return
   reset();freeze(true);busy=true;$('clear').disabled=true
   try{
    params=setupValues()
-   if(!$('eld').files.length||!$('trip').files.length)fail('Choose both Hours of Service and Trip History files.')
+   if(!saved&&(!$('eld').files.length||!$('trip').files.length))fail('Choose both Hours of Service and Trip History files.')
    shop=v('shop');rest=+v('rest')
    if(rest<1||rest>24)fail('Choose 1 to 24 hours of rest between shifts.')
    $('err').textContent='Reading local files…'
    await verify()
-   const lists=await Promise.all(['eld','trip'].map(async k=>(await Promise.all([...$(k).files].map(f=>read(f,k)))).flat()))
+   let lists
+   if(saved){
+    await library.initial
+    freeze(true)
+    const data=await library.collect(params,s=>{$('err').textContent=s})
+    lists=data.lists;manifest=data.manifest
+   }else{
+    lists=await Promise.all(['eld','trip'].map(async k=>(await Promise.all([...$(k).files].map(f=>read(f,k)))).flat()))
+    manifest=await Promise.all(['eld','trip'].flatMap(k=>[...$(k).files].map(f=>fingerprint(f))))
+   }
    if(!host.isConnected)return
-   manifest=await Promise.all(['eld','trip'].flatMap(k=>[...$(k).files].map(f=>fingerprint(f))))
    batch=audit(...lists,state,shop,rest)
    comparison=reconcile(state,...lists,batch.out,params)
    if(!comparison.names.length)fail('No eligible roster dates. Check the selected shift, hire date and rotation anchor.')
    names=comparison.names
-   files=manifest.map(f=>f.file).join(' • ')
+   files=manifest.map(f=>f.file+(f.library?' [saved '+f.sha256.slice(0,12)+']':'')).join(' • ')
    $('controls').hidden=$('mismatch').hidden=false;reviewTable();paint()
    $('mismatch').scrollIntoView({block:'start'})
   }catch(e){reset();error(e)}finally{busy=false;$('clear').disabled=false}
@@ -1082,6 +1107,7 @@ export function mountAudit(host,state,region,api,verify){
    const n=summary?3:4
    doc+='<h3>'+n+'. Record reconciliation and sources</h3><p>Shifts are separated by '+rest+' hours of rest. Scheduled shift assignments take precedence. For inferred shifts, starts before 11:00 are classified as day and later starts as night. Check inferred assignments and incomplete records against dispatch.</p>'+
     '<p>Review levels in minutes • '+levels.map((l,i)=>l+(i===4?' above '+limits[3]:' through '+limits[i])).join(' • ')+'. These levels prioritize review. They do not establish whether the driver performed work, received pay or acted intentionally.</p>'+
+    (manifest.some(f=>f.library)?'<p>Used '+manifest.filter(f=>f.library).length+' regional library files verified by SHA-256 and '+manifest.filter(f=>!f.library).length+' one-time uploads. Bracketed IDs identify the original files by the first 12 characters of their SHA-256 fingerprints.</p>':'')+
     '<small>Source files for these shifts — '+esc(sources.join(' • ')||'See saved audit record for upload manifest')+'</small>'+(events?'<p>Exhibit A contains the underlying entries for the selected shifts.</p>':'')+
     '<div class="sign"><h3>'+(n+1)+'. Submission</h3><p>Submitted for Fleet Operations management review. Inspections, maintenance, paperwork and other work may occur after arrival. The records do not establish when the employee left the premises.</p>'+
     '<p><strong>Prepared by</strong> &nbsp; '+by+'</p><p>Signature ___________________________________ &nbsp; Date __________________</p><p>Received by _________________________________ &nbsp; Date __________________</p></div>'
