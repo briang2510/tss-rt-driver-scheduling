@@ -168,15 +168,18 @@ export function audit(eld,trips,state,shop,rest=6){
    if(vehicles.some(v=>byVehicle.get(v).some(t=>t.name!==name&&t.vehicle===v&&t.start<end+3600&&t.end>start-3600)))flags.push('Shared truck • check handoff')
    if(block.some((r,i)=>r.status==='OFF DUTY'&&active(block[i+1]||{})&&r.end-r.start<=300))flags.push('Back on duty within 5 min')
    if(end-start>16*3600)flags.push('Check shift boundaries')
-   let match=valid
-   function conflict(s){match=false;flags.push(s)}
+   let match=valid,tripConflict=false
+   function conflict(s){match=false;tripConflict=true;flags.push(s)}
    if(!lastTrip)conflict('No matching trips')
    else{
-    if(!lastTrip.vehicle||!atShop(lastTrip.loc))conflict('Final shop return unverified')
+    if(!lastTrip.vehicle)conflict('Missing truck')
+    if(!atShop(lastTrip.loc)){match=false;flags.push('Final shop return unverified')}
+    if(roster.length>1)conflict('Ambiguous roster match')
     if(lastTrip.end>end||travel.some(t=>t.start<start-60))conflict('Trip outside ELD span')
+    if(travel.some(t=>!t.vehicle||t.vehicle==='-'||t.start===t.end))conflict('Missing unit or zero-length trip')
     if(travel.some((t,i)=>i&&t.start<travel[i-1].end))conflict('Trip overlap')
     if(travel.some(t=>byVehicle.get(t.vehicle).some(o=>o.name!==name&&o.vehicle===t.vehicle&&o.start<t.end&&o.end>t.start)))conflict('Conflicting vehicle use')
-    if(byVehicle.get(lastTrip.vehicle).some(t=>!t.name||['-','unassigned','unknown'].includes(t.name)?t.vehicle===lastTrip.vehicle&&t.start>=lastTrip.end&&t.start<end:false))conflict('Unassigned movement')
+    if(vehicles.some(id=>byVehicle.get(id).some(t=>(!t.name||['-','unassigned','unknown'].includes(t.name))&&t.start<end&&t.end>start)))conflict('Unassigned movement')
     if(block.some(r=>r.status==='DRIVING'&&(r.start>lastTrip.end+60||r.end>lastTrip.end+600)))conflict('Later ELD driving')
     const units=uniq(block.flatMap(r=>r.vehicle.split(/[,;]/).map(truck)).filter(v=>v&&v!=='-'))
     if(units.length&&!units.includes(lastTrip.vehicle))conflict('ELD and trip truck differ')
@@ -186,7 +189,7 @@ export function audit(eld,trips,state,shop,rest=6){
    const target=stamp((shift==='N'?new Date(Date.parse(workDay)+86400000).toISOString().slice(0,10):workDay)+(shift==='N'?' 05:00:00':' 17:00:00'))
    if(match&&arrival<target&&Math.abs(end-target)<=900)flags.push('Early return • off within 15 min of '+(shift==='N'?'05:00':'17:00'))
    const assignment=plan?.padMode==='multiple'?'':key(plan?.pad)
-   out.push({name,workDay,shift,assignment,start,end:valid?end:null,arrival,after,on,span:valid?end-start:null,vehicles,flags:uniq(flags),notes,
+   out.push({name,workDay,shift,assignment,scheduled:plan?.code===shift,target,tripConflict,observedEnd:end,start,end:valid?end:null,arrival,after,on,span:valid?end-start:null,vehicles,flags:uniq(flags),notes,
     evidence:[...block,...(next?[next]:[]),...travel].sort((a,b)=>a.start-b.start)})
   }
   for(const [i,r] of logs.entries())if(active(r)){
@@ -206,6 +209,83 @@ const display=s=>esc(s.replace(/\b[a-z]/g,v=>v.toUpperCase()))
 const table=(heads,rows)=>'<div class="scroll"><table><thead><tr>'+heads.split('|').map(t=>'<th>'+t+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
 const total=(rows,k)=>rows.some(r=>r[k]!=null)?duration(sum(rows.map(r=>r[k]??0))):'—'
 const avg=rows=>rows.length?duration(sum(rows.map(r=>r.after))/rows.length):'—'
+// Intersect review windows with recorded ON DUTY only. Adjacent ranges share no seconds.
+export function unionSeconds(ranges){
+ let end=-Infinity,total=0
+ for(const [a,b] of [...ranges].sort((x,y)=>x[0]-y[0])){
+  total+=Math.max(0,b-Math.max(a,end));end=Math.max(b,end)
+ }
+ return total
+}
+export function inspectShift(r,config={},reviews=new Map()){
+ const {pre=45,gap=90,location=30,post=20,edge=30,sites='',watch=''}=config
+ const list=v=>v.split(/[;\n]/).map(key).filter(Boolean)
+ const known=list(sites),check=list(watch)
+ const logs=r.evidence.filter(x=>x.status),trips=r.evidence.filter(x=>!x.status)
+ const items=[],duty=logs.filter(x=>x.status==='ON DUTY')
+ const intersect=(a,b,rows)=>rows.map(x=>[Math.max(a,x.start),Math.min(b,x.end)]).filter(([s,e])=>e>s)
+ const refs=rows=>uniq(rows.map(x=>x.src)).join(' • ')
+ const add=(kind,a,b,text,rows,eligible=false,flag=true)=>{
+  if(b<a)return
+  const id=JSON.stringify([r.name,r.start,kind,a,b])
+  const parts=intersect(a,b,duty),seconds=unionSeconds(parts)
+  const linked=logs.filter(x=>x.start<b&&x.end>a)
+  const remarks=uniq(linked.map(x=>x.remark).filter(v=>v&&v!=='-'))
+  const evidence=refs([...rows,...linked])
+  const review=reviews.get(id)||{}
+  const count=eligible&&flag&&r.end!==null&&seconds>0
+  items.push({id,kind,a,b,seconds,parts,flag,count,text:text+(remarks.length?' Log remarks — '+remarks.join(' • ')+'.':''),evidence,review})
+ }
+ const first=trips[0],last=trips.at(-1)
+ const reliable=r.end!==null&&!r.tripConflict
+ const missing=!first||r.tripConflict||r.end===null
+ const noTrip=!first&&r.end!==null?unionSeconds(intersect(r.start,r.end,duty)):null
+ if(missing){
+  add('Record reconciliation',r.start,r.end??r.observedEnd,
+   (!first?'No driver-attributed trip was matched. ':'')+r.flags.join(' • ')+'. Check file coverage, vehicle assignment and dispatch records. Excluded from review hours.',r.evidence)
+ }else{
+  const gapWindow=(kind,a,b,loc,rows,limit,sentence,eligible=true)=>{
+   const elapsed=b-a
+   if(elapsed<0)return
+   const hasMovement=logs.some(x=>['DRIVING','YARD MOVE','PERSONAL CONVEYANCE'].includes(x.status)&&Math.min(b,x.end)-Math.max(a,x.start)>60)
+   const category=!loc||loc==='-'?'Location missing':check.includes(key(loc))?'Review location':known.includes(key(loc))?'Listed work site':'Unclassified location'
+   const label=loc&&loc!=='-'?' '+category+' — '+loc+'.':' No location supplied.'
+   const locFlag=category!=='Listed work site'&&elapsed>location*60&&!['Shop return','Before first trip'].includes(kind)
+   const flagged=elapsed>limit*60||locFlag||hasMovement||!eligible
+   add(kind,a,b,sentence+label+(hasMovement?' ELD movement overlaps the gap. Reconcile trip coverage before counting time.':'')+
+    (locFlag?' Verify the stop purpose with dispatch.':'')+(!eligible?' Verify the next assignment or missing return.':''),
+    rows,eligible&&!hasMovement,flagged)
+  }
+  gapWindow('Before first trip',r.start,Math.max(first.start,r.start),first.from,[first],pre,'The first attributed trip began '+duration(Math.max(0,first.start-r.start))+' after the shift started.')
+  for(let i=1;i<trips.length;i++){
+   const a=trips[i-1],b=trips[i],same=!!key(a.loc)&&key(a.loc)!=='-'&&key(a.loc)===key(b.from)&&a.vehicle===b.vehicle&&!!a.vehicle
+   gapWindow('Between trips',a.end,b.start,a.loc,[a,b],gap,'No attributed trip appears between these events. '+(same?'Both endpoints list the same location and truck.':'The next trip starts at '+(b.from||'an unknown location')+' on unit '+(b.vehicle||'unknown')+'. Check the handoff or location change.'),same)
+  }
+  if(r.arrival!=null)gapWindow('Shop return',r.arrival,r.end,last.loc,[last],post,'Final Off Duty followed the shop arrival by '+duration(r.after)+'.')
+  else gapWindow('Other final stop',last.end,r.end,last.loc,[last],gap,'The final trip ended outside the matched shop list.',false)
+ }
+ for(let i=0;i<logs.length-1;i++){
+  const x=logs[i],y=logs[i+1]
+  if(x.status==='OFF DUTY'&&active(y)&&x.end===y.start&&x.end-x.start<=300)
+   add('Brief Off Duty interval',x.start,x.end,'Duty resumed after '+duration(x.end-x.start)+'. Confirm the change against the log and dispatch history.',[x,y])
+ }
+ for(const t of trips)for(const x of logs){
+  if(!['OFF DUTY','SLEEPER BERTH'].includes(x.status))continue
+  const a=Math.max(t.start,x.start),b=Math.min(t.end,x.end)
+  if(b>a)add('Trip during rest',a,b,'Unit '+(t.vehicle||'unknown')+' has a trip overlapping '+x.status+'. Check timestamp precision and driver attribution.',[t,x])
+ }
+ if(r.scheduled&&r.end!=null){
+  const startPlan=stamp(r.workDay+(r.shift==='N'?' 17:00:00':' 05:00:00'))
+  const endPlan=r.target
+  if(startPlan-r.start>edge*60)add('Early start',r.start,Math.min(startPlan,r.end),'The shift began before the standard '+clock(startPlan,r.workDay)+' start. Confirm any approved change.',[logs[0]])
+  if(r.end-endPlan>edge*60)add('Late finish',Math.max(endPlan,r.start),r.end,'The shift ended after the standard '+clock(endPlan,r.workDay)+' finish. Confirm any approved extension.',[logs.at(-1)])
+ }
+ const screened=items.filter(x=>x.count)
+ const open=screened.filter(x=>!['Work verified','Record corrected','Resolved'].includes(x.review.status)||!clean(x.review.note))
+ return {items,noTrip,review:missing?null:unionSeconds(screened.flatMap(x=>x.parts)),open:missing?null:unionSeconds(open.flatMap(x=>x.parts)),
+  pre:reliable&&first?Math.max(0,first.start-r.start):null,between:reliable&&first?sum(trips.slice(1).map((x,i)=>x.start-trips[i].end)):null}
+}
+
 export function mountAudit(host,state,region,verify){
  const root=host.attachShadow({mode:'open'})
  root.innerHTML='<style>'+
@@ -217,6 +297,7 @@ export function mountAudit(host,state,region,verify){
  '<section id="controls" class="ui" hidden><div class="row"><label>Shift<select id="shift"><option value="">Both shifts</option><option value="D">Day shift</option><option value="N">Night shift</option></select></label><label>Period<select id="period"><option>All dates</option><option>Week</option><option>Month</option><option>Custom</option></select></label><label>Start / date in period<input type="date" id="from"></label><label>Through<input type="date" id="to"></label><label>Driver<select id="driver"></select></label></div>'+
  '<details><summary>Choose a group of drivers</summary><div id="people"></div></details>'+
  '<details><summary>Review levels in minutes • all intervals shown</summary><div class="row">'+['Routine through','Monitor through','Review through','Extended through'].map((l,i)=>'<label>'+l+'<input id="t'+i+'" type="number" min="0" value="'+[20,30,60,120][i]+'"></label>').join('')+' Priority review above the last limit</div></details>'+
+ '<details><summary>Full-shift review settings and locations</summary><p>Flag intervals longer than the limits below, in minutes. Shorter intervals are still shown. The first shop level sets the return limit. A trip gap alone cannot establish whether the vehicle remained parked.</p><div class="row">'+['Before first trip','Between trips','Unclassified or review stop','Outside standard shift'].map((l,i)=>'<label>'+l+'<input id="limit'+i+'" type="number" min="0" value="'+[45,90,30,30][i]+'"></label>').join('')+'</div><p>Enter exact Samsara location names or addresses separated by semicolons. Shop names are already included. Unlisted stops need context.</p><div class="row"><label>Other work locations<input id="sites"></label><label>Locations to review<input id="watch"></label></div></details>'+
  '<h3>Prepared by</h3><div class="row"><label>Full name (required)<input id="author" required maxlength="100" autocomplete="off"></label><label>Job title (required)<input id="position" required maxlength="130" autocomplete="off"></label></div><p>Enter the name and job title of the person running this audit. Both appear on the statement and signature page.</p><div class="row"><label>Print layout<select id="layout"><option>Summary and shifts</option><option>Summary only</option><option>Include event history</option></select></label><button id="print">Print / Save PDF</button></div></section><div id="report"></div><article id="paper">Use RT Driver Audit to enter your name and job title, then choose Print / Save PDF.</article>'
  const $=id=>root.getElementById(id),v=id=>$(id).value
  const style=document.createElement('style')
@@ -233,8 +314,18 @@ export function mountAudit(host,state,region,verify){
  const prompt=$('paper').textContent
  function clearPaper(){$('paper').textContent=prompt}
  root.addEventListener('input',e=>{clearPaper();if(['author','position'].includes(e.target.id))e.target.setCustomValidity('')})
+ const reviews=new Map(),drafts=new Map()
+ function pending(){
+  if(!drafts.size)return false
+  const i=drafts.keys().next().value
+  const target=$('item'+i)
+  if(target){target.open=true;target.scrollIntoView({block:'center'})}
+  $('err').textContent='Apply or discard outstanding review edits before changing filters or printing.'
+  return true
+ }
+ let activeItems=[]
  let batch,files,shop,rest,names
- function reset(){clearPaper();$('author').value=$('position').value='';batch=null;$('controls').hidden=true;$('report').innerHTML='';$('err').textContent=''}
+ function reset(){for(const f of $('controls').querySelectorAll('input, select'))f.disabled=false;drafts.clear();reviews.clear();activeItems=[];clearPaper();$('author').value=$('position').value='';batch=null;$('controls').hidden=true;$('report').innerHTML='';$('err').textContent=''}
  for(const id of ['eld','trip','shop','rest'])$(id).oninput=reset
  $('clear').onclick=()=>{reset();$('eld').value=$('trip').value='';$('people').innerHTML=$('driver').innerHTML='';names=files=null}
  $('run').onclick=async()=>{
@@ -258,6 +349,7 @@ export function mountAudit(host,state,region,verify){
   }catch(e){$('err').textContent=e.message}finally{for(const id of ['run','clear','eld','trip','shop','rest'])$(id).disabled=false}
  }
  $('controls').onchange=e=>{
+  if(['author','position'].includes(e.target.id))return
   if(e.target.id==='driver')$('people').querySelectorAll('input').forEach(c=>c.checked=false)
   if(e.target.type==='checkbox')$('driver').value=''
   if(e.target.id==='to'||e.target.id==='from'&&v('period')==='All dates')$('period').value='Custom'
@@ -273,7 +365,7 @@ export function mountAudit(host,state,region,verify){
  }
  $('print').onclick=async()=>{
   clearPaper()
-  if(!identified())return
+  if(pending()||!identified())return
   try{
    await verify()
    if(!host.isConnected||!batch||!identified()||!paint(true))return
@@ -283,6 +375,7 @@ export function mountAudit(host,state,region,verify){
  }
  function paint(printing=false){
   clearPaper()
+  const showAll=$('allIntervals')?.checked
   $('report').innerHTML='';$('err').textContent=''
   let from=v('from'),to=v('to')
   const mode=v('period'),limits=[0,1,2,3].map(i=>+v('t'+i))
@@ -302,6 +395,33 @@ export function mountAudit(host,state,region,verify){
   const matched=rows.filter(r=>r.after!=null),levels=['Routine','Monitor','Review','Extended','Priority review']
   function level(r){return limits.filter(n=>r.after>n*60).length}
   const drivers=uniq(rows.map(r=>r.name)).sort()
+  const cut=[0,1,2,3].map(i=>+v('limit'+i))
+  if(cut.some((n,i)=>!v('limit'+i)||n<0||!Number.isFinite(n)))return $('err').textContent='Enter nonnegative full-shift review limits.',false
+  const [pre,gap,location,edge]=cut
+  const config={pre,gap,location,edge,post:limits[0],sites:shop+';'+v('sites'),watch:v('watch')}
+  for(const r of rows)Object.assign(r,inspectShift(r,config,reviews))
+  activeItems=rows.flatMap(r=>r.items.map(x=>({...x,r})))
+  const flagged=activeItems.filter(x=>x.flag)
+  const orphan=batch.unmatched.filter(t=>drivers.includes(t.name)&&date(t.start)>=from&&date(t.start)<=to&&!v('shift'))
+  const orphanSummary=orphan.length?'<h3>Trips outside reconstructed shifts</h3><p>'+orphan.length+' driver-attributed trips started in the selected dates outside matched shift windows. Verify adjoining logs, time zones and handoffs. These trips do not count toward review hours.</p>'+table('Driver|Unit|Trip start|Trip end|Destination|Source',orphan.map(t=>[display(t.name),esc(t.vehicle),local(t.start),local(t.end),esc(t.loc),esc(t.src)])):v('shift')?'<small>Use Both shifts to see trips that cannot be assigned to a shift.</small>':''
+  const method='Intervals over '+pre+' minutes before departure, '+gap+' between trips, '+limits[0]+' after shop return or '+location+' at unclassified or designated review stops are screened. Standard schedule deviations over '+edge+' minutes are shown separately. Only matched On Duty seconds in flagged gaps count toward review hours. Each second counts once. Breaks, driving, ambiguous gaps and shifts without trips are excluded. No trip record does not establish inactivity.'
+  const patterns=[]
+  for(const name of drivers){
+   const group=rows.filter(r=>r.name===name)
+   const types=uniq(group.flatMap(r=>r.items.filter(x=>x.flag).map(x=>x.kind)))
+   for(const kind of types){
+    const occurrences=group.filter(r=>r.items.some(x=>x.flag&&x.kind===kind))
+    if(occurrences.length>1)patterns.push([display(name),esc(kind),occurrences.length+' of '+group.length,occurrences[0].workDay,occurrences.at(-1).workDay])
+   }
+  }
+  const fullSummary='<h3>Full-shift review</h3><p>'+flagged.length+' checks flagged • '+total(rows,'review')+' On Duty for review • '+total(rows,'open')+' still open • '+rows.filter(r=>r.noTrip!=null).length+' shifts without matching trips</p>'+
+    table('Driver|Before first trip|Between trips|No-trip On Duty|Flagged checks|Review hours|Still open',drivers.map(n=>{
+     const a=rows.filter(r=>r.name===n)
+     return [display(n),total(a,'pre'),total(a,'between'),total(a,'noTrip'),a.flatMap(r=>r.items).filter(x=>x.flag).length,total(a,'review'),total(a,'open')]
+    }))+'<p>'+method+'</p>'+(patterns.length?'<h3>Repeated checks across shifts</h3>'+table('Driver|Check|Shifts flagged|First date|Last date',patterns):'')
+  const finding=x=>'<strong>'+esc(x.kind)+'</strong> • '+local(x.a)+' to '+local(x.b)+' • '+duration(x.b-x.a)+' elapsed • '+duration(x.seconds)+' On Duty'+(x.count?' • included in review hours':' • excluded from review hours')+'<br>'+esc(x.text)+'<small>'+esc(x.evidence)+'</small>'
+  const disposition=x=>x.review.status||x.review.note?'<small>Management review — '+esc(x.review.status||'Pending')+' • '+esc(x.review.note||'No explanation entered')+'</small>':''
+
   let html='<section><strong>RESOURCE TRANSPORT &nbsp; / &nbsp; '+region.toUpperCase()+' &nbsp; / &nbsp; CONFIDENTIAL</strong><h2>RT Driver Audit • '+$('shift').selectedOptions[0].textContent+'</h2>'+from+' through '+to+' • Eastern time • '+esc(shop)+' • '+drivers.length+' driver(s)'+
   '<div class="row">'+[['Shifts',rows.length],['Full shift time',total(rows,'span')],['Matched returns',matched.length+' / '+rows.length],['Elapsed after return',total(rows,'after')],['On Duty after return',total(rows,'on')],['Mean per match',avg(matched)]].map(([k,n])=>'<div class="k">'+k+'<b>'+n+'</b></div>').join('')+'</div>'+
   '<p>Durations are h:mm:ss. Full shift includes breaks. Only matched final trips contribute to return totals and averages. A dash means unavailable. Time after arrival may include inspections, repairs, paperwork or other work. Records alone cannot establish unworked time, pay or intent.</p>'+
@@ -310,6 +430,7 @@ export function mountAudit(host,state,region,verify){
    return [display(n),a.length,a.filter(r=>r.span!=null).length,total(a,'span'),m.length,total(m,'after'),total(m,'on'),avg(m),count>=2?'<em class="c3">'+count+' repeated</em>':count]
   }))
   html+='<p>'+levels.map((l,i)=>l+' '+(i===4?'&gt; '+limits[3]:'≤ '+limits[i])+' min').join(' • ')+'</p>'
+  html+=fullSummary+orphanSummary+'<h3>Interval review</h3><p>Review notes stay in this tab and appear in detailed prints. Save the PDF before leaving. A completed disposition needs an explanation to remove hours from the open total.</p><label><input id="allIntervals" type="checkbox" '+(showAll?'checked':'')+'> Include routine intervals</label><div id="findings"></div>'
   if(v('layout')!=='Summary only'){
    html+='<h3>Shift details</h3>'+table('Driver / shift start date|Shift / truck|On Duty|Final shop arrival|Off Duty|Full span|Elapsed after|On Duty after|Level / checks|Pad / peer mean',rows.map(r=>{
     const peers=base.filter(p=>p.name!==r.name&&p.shift===r.shift&&r.assignment&&p.assignment===r.assignment&&p.after!=null)
@@ -324,6 +445,45 @@ export function mountAudit(host,state,region,verify){
   if(!selected.length&&!v('shift')&&mode==='All dates'&&batch.unmatched.length)html+='<details class="ui"><summary>Inspect unassigned or unmatched trips</summary>'+table('Driver|Truck|End|Destination|Source',batch.unmatched.map(t=>[display(t.name),esc(t.vehicle),local(t.end),esc(t.loc),esc(t.src)]))+'</details>'
   if(v('layout')==='Include event history')for(const r of rows)html+='<h3>'+display(r.name)+' • '+r.workDay+'</h3>'+table('Start|End|Event|Location / remark|Source',r.evidence.map(t=>[local(t.start),local(t.end),esc(t.status||'Trip '+t.vehicle),esc([t.from,t.loc,t.remark].filter(Boolean).join(' • ')),esc(t.src)]))
   $('report').innerHTML=html+'<small>Imported files • '+esc(files)+'</small></section>'
+  const renderFindings=()=>{
+   const options=['Pending','Awaiting explanation','Dispatch review','Work verified','Record corrected','Resolved']
+   const visible=activeItems.map((x,i)=>[x,i]).filter(([x])=>x.flag||$('allIntervals').checked||x.review.note||x.review.status)
+   $('findings').innerHTML=visible.length?visible.map(([x,i])=>'<details id="item'+i+'"><summary>'+display(x.r.name)+' • '+local(x.a)+' • '+esc(x.kind)+' • '+duration(x.b-x.a)+' • '+(x.flag?'Review':'Routine')+' • '+esc(x.review.status||'Pending')+'</summary><p>'+finding(x)+'</p><div class="row"><label>Disposition<select id="status'+i+'">'+options.map(o=>'<option '+(x.review.status===o?'selected':'')+'>'+o+'</option>').join('')+'</select></label><label>Explanation or evidence reference<textarea rows="2" id="note'+i+'" maxlength="1000">'+esc(x.review.note)+'</textarea></label><button data-review="'+i+'">Apply review</button><button class="alt" data-review="'+i+'" data-discard="1">Discard edits</button><small id="dirty'+i+'"></small></div>'+disposition(x)+'</details>').join(''):'<p>No flagged intervals in this selection. Check the shift details for additional record warnings.</p>'
+  }
+  renderFindings()
+  const lock=()=>{
+   for(const field of $('controls').querySelectorAll('input, select'))if(!['author','position'].includes(field.id))field.disabled=drafts.size>0
+   $('allIntervals').disabled=drafts.size>0
+  }
+  $('findings').oninput=e=>{
+   const i=e.target.id.match(/^(?:status|note)([0-9]+)$/)?.[1]
+   if(i!=null){drafts.set(i,true);lock();$('dirty'+i).textContent='Unapplied edits'}
+  }
+  $('allIntervals').onchange=renderFindings
+  $('findings').onclick=e=>{
+   const i=e.target.dataset.review
+   if(i==null)return
+   const x=activeItems[i],status=v('status'+i),note=clean(v('note'+i))
+   const discard=e.target.dataset.discard
+   if(!discard&&['Work verified','Record corrected','Resolved'].includes(status)&&!note){
+    $('note'+i).setCustomValidity('Enter the evidence or reason before closing this interval.')
+    $('note'+i).reportValidity()
+    $('note'+i).oninput=()=>$('note'+i).setCustomValidity('')
+    return
+   }
+   if(!discard)reviews.set(x.id,{status,note})
+   drafts.delete(i)
+   lock()
+   if(drafts.size){
+    $('status'+i).value=reviews.get(x.id)?.status||'Pending'
+    $('note'+i).value=reviews.get(x.id)?.note||''
+    $('dirty'+i).textContent='Finish remaining reviews to refresh totals.'
+    return
+   }
+   paint()
+   if($('item'+i)){$('item'+i).open=true;$('item'+i).scrollIntoView({block:'nearest'})}
+  }
+
   if(printing){
    const by=esc(clean(v('author')))+', '+esc(clean(v('position')))
    const scope=$('shift').selectedOptions[0].textContent
@@ -336,13 +496,14 @@ export function mountAudit(host,state,region,verify){
    let doc='<h1>Confidential Statement of Facts</h1>RT Driver Audit &nbsp; | &nbsp; '+scope+
     '<dl><dt>'+(drivers.length===1?'Employee':'Group')+'</dt><dd>'+(drivers.length===1?display(drivers[0]):drivers.length+' drivers listed below')+'</dd>'+
     '<dt>Prepared by</dt><dd>'+by+'</dd><dt>Review period</dt><dd>'+(from===to?readable(from):readable(from)+' through '+readable(to))+' (shift start dates)</dd><dt>Report date</dt><dd>'+reportDate+'</dd><dt>Subject</dt><dd>ELD duty status and final vehicle return to '+esc(shop)+'</dd></dl>'+
-    '<h3>1. Purpose and scope</h3><p>This review compares Samsara Hours of Service records with driver-attributed Trip History entries. It measures elapsed time from the final matched shop arrival to the last transition to Off Duty and identifies periods for management review.</p>'+
+    '<h3>1. Purpose and scope</h3><p>This review compares Samsara Hours of Service and Trip History records before departure, between trips and after the final return. It identifies intervals for management verification.</p>'+
     '<h3>2. Summary of recorded activity</h3><p>The review covered '+rows.length+(rows.length===1?' shift':' shifts')+'. Matched final returns totaled '+matched.length+'. Unreconciled shifts totaled '+(rows.length-matched.length)+'. Complete shifts totaled '+total(rows,'span')+' including breaks. Time after matched returns totaled '+total(matched,'after')+' elapsed and '+total(matched,'on')+' recorded as On Duty. The mean elapsed interval was '+avg(matched)+' per matched shift.</p>'+
     table('Driver|Shifts|Matched|Full span|Elapsed after|On Duty after|Mean elapsed|Extended or higher',drivers.map(n=>{
      const a=rows.filter(r=>r.name===n),m=a.filter(r=>r.after!=null)
      return [display(n),a.length,m.length,total(a,'span'),total(m,'after'),total(m,'on'),avg(m),m.filter(r=>level(r)>=3).length]
     }))+
     '<p>All times are Eastern. Durations use hours, minutes and seconds. A dash indicates unavailable data. Incomplete spans are excluded from full hours. Unmatched returns are excluded from return totals and means.</p>'
+   doc+=fullSummary+(summary?'':orphanSummary)
    if(!summary){
     doc+='<h3>3. Chronological duty-status and trip review</h3>'
     for(const r of ordered){
@@ -352,6 +513,7 @@ export function mountAudit(host,state,region,verify){
       '<strong>'+(r.after==null?'Return unverified':levels[level(r)])+'</strong>'+esc(r.flags.length?' • '+r.flags.join(' • '):'')+
       (r.notes.length?'<small>Log remarks — '+esc(r.notes.join(' • '))+'</small>':'')+
       (r.assignment?'<small>Scheduled pad — '+esc(r.assignment)+' • Other drivers on this shift and pad averaged '+avg(peers)+' across '+peers.length+' matched shifts.</small>':'')+'</div>'
+     for(const x of r.items.filter(x=>x.flag||x.review.note||x.review.status))doc+='<div class="entry">'+finding(x)+disposition(x)+'</div>'
     }
    }
    const n=summary?3:4
