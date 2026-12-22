@@ -1,4 +1,4 @@
-import {schedule} from './schedule.mjs'
+import {schedule,sorted,fullName,codes,absent,rotationPlan,today} from './schedule.mjs'
 const clean=x=>String(x??'').trim().replace(/\s+/g,' '), key=x=>clean(x).toLowerCase(),
   person=x=>key(x).replace(/^([^,]+), (.+)$/,'$2 $1'), truck=x=>key(x).replace(/^vehicle[- ]/,''),
   uniq=a=>[...new Set(a)], sum=a=>a.reduce((n,v)=>n+v,0), pad=n=>String(n).padStart(2,'0'),
@@ -77,11 +77,13 @@ function onDate(day,v){
 export async function read(file,kind){
  const sheets=/\.xlsx$/i.test(file.name)?await workbook(file):[csv(await file.text())]
  const data=[]
+ let recognized=false
  for(const rows of sheets){
   const i=rows.findIndex(row=>row.map(key).includes(kind==='eld'?'status':'end location'))
   if(i<0)continue
   const h=rows[i].map(key)
   for(const col of (kind==='eld'?['driver','date','status','start time','end time']:['driver','start time','end time','end location','asset']))if(!h.includes(col))fail('Missing column '+col)
+  recognized=true
   let driver='',day='',vehicle=''
   for(let j=i+1;j<rows.length;j++){
    const row=rows[j],get=k=>clean(row[h.indexOf(k)]),src=file.name+' · row '+(j+1)
@@ -113,7 +115,7 @@ export async function read(file,kind){
    }catch(e){fail(src+' • '+e.message)}
   }
  }
- if(!data.length)fail(file.name+' • No matching '+kind+' rows. Use Samsara Hours of Service or Trip History.')
+ if(!data.length&&!(recognized&&kind==='trip'))fail(file.name+' • No matching '+kind+' rows. Use Samsara Hours of Service or Trip History.')
  return data
 }
 
@@ -286,19 +288,89 @@ export function inspectShift(r,config={},reviews=new Map()){
   pre:reliable&&first?Math.max(0,first.start-r.start):null,between:reliable&&first?sum(trips.slice(1).map((x,i)=>x.start-trips[i].end)):null}
 }
 
-export function mountAudit(host,state,region,verify){
+const driverName=d=>person(d.first+' '+d.last)
+const plusDay=d=>new Date(Date.parse(d)+86400000).toISOString().slice(0,10)
+export function reconcile(state,logs,trips,out,{mode,driver,from,to}){
+ const roster=state.drivers.filter(d=>mode!=='one'||d.id===driver)
+ const names=new Set(),exceptions=[],coverage=[],matched=new Set(),byName=new Map()
+ for(const list of [logs,trips,out])for(const row of list){
+  if(!byName.has(row.name))byName.set(row.name,{logs:[],trips:[],out:[]})
+  byName.get(row.name)[list===logs?'logs':list===trips?'trips':'out'].push(row)
+ }
+ const pair=['D','N'].includes(mode)
+ for(const d of roster){
+  const name=driverName(d),earliest=[d.start,d.anchor,from].filter(Boolean).sort().at(-1)
+  const data=byName.get(name)||{logs:[],trips:[],out:[]}
+  const duplicate=state.drivers.some(o=>o.id!==d.id&&driverName(o)===name)
+  let days=0,expected=0,recorded=0,firstChecked=''
+  if(!d.anchor&&earliest<=to&&(!pair||mode===d.shift)&&(!d.terminated||d.terminated>earliest)){
+   exceptions.push({name,id:d.id,date:earliest,shift:d.shift,code:'—',reason:'Missing roster anchor',options:['Schedule correction','Data unavailable'],source:'Driver roster'})
+   names.add(name)
+  }
+  for(let day=earliest;d.anchor&&day<=to&&(!d.terminated||day<d.terminated);day=plusDay(day)){
+   const plan=schedule(d,day,state.overrides)
+   if(plan.code==='X')continue
+   const shift=['D','N'].includes(plan.code)?plan.code:d.shift
+   if(pair&&shift!==mode)continue
+   const anchor=rotationPlan(d,day).anchor
+   if(day<anchor)continue
+   firstChecked||=day;days++;names.add(name)
+   const work=['D','N','T','A'].includes(plan.code),absence=absent(state,d.id,day)||plan.code==='A'
+   const scheduled=shift==='N'?'17:00':'05:00',start=stamp(day+' '+scheduled),end=stamp((shift==='N'?plusDay(day):day)+(shift==='N'?' 05:00':' 17:00'))
+   const rows=data.out.filter(r=>r.workDay===day)
+   const events=data.logs.filter(x=>x.start<end&&x.end>start),moves=data.trips.filter(t=>t.start<end&&t.end>start)
+   const hasActivity=rows.length>0||events.some(active)||moves.length>0
+   if(work)expected++
+   if(!duplicate)for(const r of rows){matched.add(r);r.shift=shift;r.assignment=plan.padMode==='multiple'?'':key(plan.pad)}
+   if(rows.length&&!duplicate)recorded++
+   const full=unionSeconds(events.map(x=>[Math.max(start,x.start),Math.min(end,x.end)]))===end-start
+   let reason='',options=['Schedule correction','Data unavailable']
+   if(duplicate)reason='Duplicate name • identity cannot be resolved'
+   else if(!hasActivity&&(work||absence)){
+    reason=(absence?'Absence on roster':'Scheduled shift without matching work')+(full?' • rest statuses cover shift':' • incomplete ELD coverage')
+    options=['Approved off','Unapproved off','Schedule correction','Verified work','Data unavailable']
+   }else if(hasActivity&&(!work||absence)){
+    reason='Activity conflicts with '+(absence?'reported absence':codes[plan.code]||plan.code)
+    options=['Verified work','Schedule correction','Data unavailable']
+   }else if(hasActivity&&!rows.length){
+    reason='Activity in shift window without matched shift start'
+    options=['Verified work','Schedule correction','Data unavailable']
+   }else if(rows.some(r=>r.end==null||r.flags.includes('Check scheduled shift'))||rows.length>1){
+    reason='Check incomplete, multiple or shifted duty records'
+    options=['Verified work','Schedule correction','Data unavailable']
+   }
+   if(reason)exceptions.push({name,id:d.id,date:day,anchor,shift,code:plan.code,reason,options,
+    source:uniq([...events,...moves,...rows.flatMap(r=>r.evidence)].map(e=>e.src)).join(' • ')||'No events in the selected exports'})
+  }
+  if(days)coverage.push({name,id:d.id,first:firstChecked,days,expected,recorded,anchor:d.anchor})
+ }
+ const registered=new Set(state.drivers.map(driverName))
+ const unknown=uniq([...logs,...trips].filter(x=>x.name&&!registered.has(x.name)&&date(x.start)>=from&&date(x.start)<=to).map(x=>x.name))
+ return {exceptions,coverage,names:[...names],out:out.filter(r=>matched.has(r)),unknown}
+}
+
+export function mountAudit(host,state,region,api,verify){
  const root=host.attachShadow({mode:'open'})
  root.innerHTML='<style>'+
  ':host{display:block;color:#193449;font:14px/1.45 system-ui}*{box-sizing:border-box}h2,h3{margin:12px 0 6px}section{background:white;padding:16px;border-radius:10px;border:1px solid #ccd9e2;margin:10px 0}label{display:grid;gap:4px;font-weight:600}input,select,button{background:white;border:1px solid #aebfca;color:inherit;padding:9px;max-width:100%;border-radius:6px;font:inherit}button{background:#095769;color:white;cursor:pointer;font-weight:700}button:disabled{opacity:.55}button.alt{background:#37536c}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}small,p{color:#475d70}small{display:block}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:9px;border-bottom:1px solid #dbe4ea;vertical-align:top}th{background:#16364d;color:white}tr:nth-child(even){background:#f2f6fa}b{font-size:19px;display:block}.k{padding:10px;border-left:4px solid #087f81;background:#f3f8fa;flex:1}em{font-style:normal;font-weight:700}.c0{color:#12633e}.c1{color:#856300}.c2{color:#af4900}.c3,.c4,#err{color:#9b2631}.c4{text-decoration:underline}summary{cursor:pointer}#people label{display:inline-block;margin:6px}input[type=number]{width:78px}#err{font-weight:bold}'+
- '#paper{display:none}@media print{.ui,#report{display:none!important}#paper{display:block;color:#17334a;font:10.3pt/1.35 Arial,Helvetica,sans-serif;overflow-wrap:anywhere}#paper h1{font-size:23pt;line-height:1.1;margin:0 0 4pt}#paper h3{font-size:13pt;margin:14pt 0 4pt;break-after:avoid}#paper p{color:#17334a;margin:4pt 0 7pt;orphans:3;widows:3}#paper dl{display:grid;grid-template-columns:95pt auto;gap:5pt;margin:15pt 0}#paper dt{font-weight:bold}#paper dd{margin:0}#paper .scroll{overflow:visible}#paper table{font-size:8.6pt;line-height:1.25}#paper th,#paper td{padding:4pt;border:0.5pt solid #bdcbd6}#paper th{background:#e5edf2;color:#17334a}#paper tr,.sign,.entry{break-inside:avoid}#paper .entry{padding:6pt 0;border-top:1px solid #acbdc9;font-size:9pt}#paper .exhibit{break-before:page}#paper small{font-size:9pt;color:#35495a}#paper .sign p{margin-top:14pt}}</style>'+
- '<section class="ui"><h2>RT Driver Audit</h2>Choose one or more Samsara exports in each field. Include the following day for overnight work. Use Eastern time and one region per batch. Files stay in this tab and clear when you leave this section.'+
+ '[hidden]{display:none!important}button[aria-pressed=true]{background:#165939;outline:3px solid #90cfac}button[aria-pressed=false]{background:#52657a}#preview{padding:18px;background:white;border:2px solid #165939}#mismatch details{padding:9px;border-bottom:1px solid #dae3ea}#paper{display:none}@media print{.ui,#report{display:none!important}#paper{display:block;color:#17334a;font:10.3pt/1.35 Arial,Helvetica,sans-serif;overflow-wrap:anywhere}#paper h1{font-size:23pt;line-height:1.1;margin:0 0 4pt}#paper h3{font-size:13pt;margin:14pt 0 4pt;break-after:avoid}#paper p{color:#17334a;margin:4pt 0 7pt;orphans:3;widows:3}#paper dl{display:grid;grid-template-columns:95pt auto;gap:5pt;margin:15pt 0}#paper dt{font-weight:bold}#paper dd{margin:0}#paper .scroll{overflow:visible}#paper table{font-size:8.6pt;line-height:1.25}#paper th,#paper td{padding:4pt;border:0.5pt solid #bdcbd6}#paper th{background:#e5edf2;color:#17334a}#paper tr,.sign,.entry{break-inside:avoid}#paper .entry{padding:6pt 0;border-top:1px solid #acbdc9;font-size:9pt}#paper .exhibit{break-before:page}#paper small{font-size:9pt;color:#35495a}#paper .sign p{margin-top:14pt}}</style>'+
+ ` <section class="ui" id="setup"><h2>RT Driver Audit</h2>
+ <h3>1. Choose the audit</h3>
+ <div class="row" id="modes"><button data-mode="one">Individual</button><button data-mode="D">Day shift</button><button data-mode="N">Night shift</button><button data-mode="both">Group • both shifts</button></div>
+ <div class="row"><label id="pickDriver" hidden>Driver<select id="who"></select></label><label>Reviewer<select id="manager"><option value="">Select your name</option></select></label><label>From<input type="date" id="from"></label><label>To<input type="date" id="to"></label><button id="week" class="alt">Week of From</button><button id="month" class="alt">Month of From</button></div>
+ <p>Dates are inclusive Eastern shift start dates. Each driver’s schedule check begins at their active roster anchor or the selected start, whichever is later. Include the next day in overnight exports.</p>
+ <details id="manage"><summary>Management roster • add or deactivate a reviewer</summary>
+ <div class="row"><label>Full name<input id="addName" maxlength="100"></label><label>Job title<input id="addTitle" maxlength="130"></label><button id="add">Add reviewer</button><button id="retire" class="alt">Deactivate selected reviewer</button></div>
+ <p>Only active names can be selected. Selection records who claimed the review under the regional management login. It does not verify personal identity.</p></details>
+ <details><summary>Saved audit history</summary><div class="row"><select id="history"></select><button id="recall">View saved record</button></div><pre style="white-space:pre-wrap;overflow-wrap:anywhere" id="past"></pre></details>
+ <h3>2. Upload Samsara records</h3>
+`+
  '<div class="row"><label>Hours of Service<input multiple type="file" accept=".csv,.xlsx" id="eld"></label><label>Trip History<input multiple type="file" accept=".csv,.xlsx" id="trip"></label></div>'+
  '<div class="row"><label>Exact shop names, separated by ;<input id="shop" value="'+(region==='swapp'?'Barnesville Yard':'')+'"></label><label>New shift after rest (hours)<input type="number" id="rest" min="1" max="24" value="6"></label><button id="run">Run audit</button><button class="alt" id="clear">Clear files</button></div><p id="err" role="status"></p></section>'+
- '<section id="controls" class="ui" hidden><div class="row"><label>Shift<select id="shift"><option value="">Both shifts</option><option value="D">Day shift</option><option value="N">Night shift</option></select></label><label>Period<select id="period"><option>All dates</option><option>Week</option><option>Month</option><option>Custom</option></select></label><label>Start / date in period<input type="date" id="from"></label><label>Through<input type="date" id="to"></label><label>Driver<select id="driver"></select></label></div>'+
- '<details><summary>Choose a group of drivers</summary><div id="people"></div></details>'+
+ '<section id="mismatch" hidden class="ui"></section><section id="controls" class="ui" hidden><input type="hidden" id="shift">'+
  '<details><summary>Review levels in minutes • all intervals shown</summary><div class="row">'+['Routine through','Monitor through','Review through','Extended through'].map((l,i)=>'<label>'+l+'<input id="t'+i+'" type="number" min="0" value="'+[20,30,60,120][i]+'"></label>').join('')+' Priority review above the last limit</div></details>'+
  '<details><summary>Full-shift review settings and locations</summary><p>Flag intervals longer than the limits below, in minutes. Shorter intervals are still shown. The first shop level sets the return limit. A trip gap alone cannot establish whether the vehicle remained parked.</p><div class="row">'+['Before first trip','Between trips','Unclassified or review stop','Outside standard shift'].map((l,i)=>'<label>'+l+'<input id="limit'+i+'" type="number" min="0" value="'+[45,90,30,30][i]+'"></label>').join('')+'</div><p>Enter exact Samsara location names or addresses separated by semicolons. Shop names are already included. Unlisted stops need context.</p><div class="row"><label>Other work locations<input id="sites"></label><label>Locations to review<input id="watch"></label></div></details>'+
- '<h3>Prepared by</h3><div class="row"><label>Full name (required)<input id="author" required maxlength="100" autocomplete="off"></label><label>Job title (required)<input id="position" required maxlength="130" autocomplete="off"></label></div><p>Enter the name and job title of the person running this audit. Both appear on the statement and signature page.</p><div class="row"><label>Print layout<select id="layout"><option>Summary and shifts</option><option>Summary only</option><option>Include event history</option></select></label><button id="print">Print / Save PDF</button></div></section><div id="report"></div><article id="paper">Use RT Driver Audit to enter your name and job title, then choose Print / Save PDF.</article>'
+ '<input type="hidden" id="author"><input type="hidden" id="position"><h3>4. Review findings below, then preview</h3><p>Finalizing saves the review, evidence references and decision history in the regional management database. The original uploads stay in this browser. Save the printed PDF and retain the original exports separately.</p><div class="row"><label>Print layout<select id="layout"><option>Summary and shifts</option><option>Summary only</option><option>Include event history</option></select></label><button id="previewBtn">Preview report</button><button id="finalize" hidden>Finalize and save</button><button id="print" hidden>Print / Save PDF</button></div><p id="saved"></p></section><div id="preview" hidden class="ui"></div><div id="report"></div><article id="paper">Use RT Driver Audit to review and finalize the statement before printing.</article>'
  const $=id=>root.getElementById(id),v=id=>$(id).value
  const style=document.createElement('style')
  const area=region==='swapp'?'SOUTHWEST APPALACHIA':'NORTHEAST PENNSYLVANIA'
@@ -324,13 +396,97 @@ export function mountAudit(host,state,region,verify){
   return true
  }
  let activeItems=[]
+ let mode='',managers=[],params,comparison,record,finalized=false,manifest=[],changes=[],decisions=[],busy=false
+ const label={one:'Individual',D:'Day shift',N:'Night shift',both:'Group • both shifts'}
+ const error=e=>{$('err').textContent=e.message||String(e);$('err').scrollIntoView({block:'nearest'})}
+ const call=(data)=>api('driver-audit','POST',data)
+ const roster=sorted(state.drivers)
+ $('who').innerHTML='<option value="">Select driver</option>'+roster.map(d=>'<option value="'+esc(d.id)+'">'+esc(fullName(d))+' • '+esc(d.shift)+' • '+esc(d.anchor||'No anchor')+(d.terminated?' • inactive':'')+'</option>').join('')
+ for(const id of ['from','to'])$(id).max=today()
+ for(const id of ['week','month'])$(id).onclick=()=>{
+  const d=new Date(v('from')||today())
+  if(id==='week'){d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);$('from').value=d.toISOString().slice(0,10);d.setUTCDate(d.getUTCDate()+6)}
+  else{d.setUTCDate(1);$('from').value=d.toISOString().slice(0,10);d.setUTCMonth(d.getUTCMonth()+1,0)}
+  $('to').value=[today(),d.toISOString().slice(0,10)].sort()[0]
+ }
+ $('modes').onclick=e=>{
+  if(!e.target.dataset.mode)return
+  mode=e.target.dataset.mode
+  for(const b of $('modes').children)b.setAttribute('aria-pressed',String(mode===b.dataset.mode))
+  $('pickDriver').hidden=mode!=='one'
+  $('shift').value=['D','N'].includes(mode)?mode:''
+ }
+ async function loadRoster(selected=''){
+  const data=await api('driver-audit')
+  managers=data.managers
+  $('manager').innerHTML='<option value="">Select your name</option>'+managers.map(m=>'<option value="'+esc(m.id)+'">'+esc(m.name+' • '+m.title)+'</option>').join('')
+  $('manager').value=selected
+  $('history').innerHTML='<option value="">Latest 100 reviews</option>'+data.history.map(h=>'<option value="'+esc(h.id)+'">'+esc(h.start+' – '+h.finish+' • '+h.scope+' • '+h.auditor+' • '+h.id.slice(0,8))+'</option>').join('')
+  if(!managers.length)$('manage').open=true
+ }
+ loadRoster().catch(error)
+ $('recall').onclick=async()=>{
+  if(!v('history'))return
+  try{const h=await api('driver-audit?id='+encodeURIComponent(v('history')))
+   const a=JSON.parse(h.record)
+   const lines=['RT DRIVER AUDIT  /  '+h.id,h.scope+' • '+h.start+' through '+h.finish,'Reviewer — '+h.auditor,'Saved — '+h.created,'Roster version '+a.version,
+    'Shifts '+a.totals.shifts+' • Matched '+a.totals.matched+' • Review '+a.totals.review+' • Open '+a.totals.open,'','Schedule decisions']
+   for(const x of a.exceptions)lines.push(x.date+' • '+x.name+' • '+x.reason+' → '+x.decision+' — '+x.note)
+   lines.push('','Flagged intervals')
+   for(const x of a.checks)lines.push(x.name+' • '+local(x.start)+' – '+local(x.end)+' • '+x.kind+' • '+(x.review.status||'Pending')+' '+(x.review.note||''))
+   lines.push('','Decision history')
+   for(const x of a.changes){
+    const e=a.exceptions[x.exception],k=x.interval&&JSON.parse(x.interval)
+    lines.push(x.time+' • '+(e?e.name+' '+e.date:k[0]+' '+local(k[3])+' '+k[2])+' • '+(x.decision||x.status)+' — '+x.note)
+   }
+   lines.push('','Source files • SHA-256',...a.sources.map(x=>x.file+' • '+x.sha256))
+   $('past').textContent=lines.join('\n')
+  }catch(e){error(e)}
+ }
+ $('add').onclick=async()=>{
+  try{const {id}=await call({action:'add',name:clean(v('addName')),title:clean(v('addTitle'))})
+   await loadRoster(id);$('addName').value=$('addTitle').value='';$('err').textContent='Reviewer added.'
+  }catch(e){error(e)}
+ }
+ $('retire').onclick=async()=>{
+  if(!v('manager')||!confirm('Deactivate '+$('manager').selectedOptions[0].textContent+'? Saved reviews stay available.'))return
+  try{await call({action:'retire',manager:v('manager')});await loadRoster()}catch(e){error(e)}
+ }
+ function freeze(locked){
+  for(const el of $('setup').querySelectorAll('input,select,button'))if(!['history','recall','clear'].includes(el.id))el.disabled=locked
+ }
+ function setupValues(){
+  const m=managers.find(x=>x.id===v('manager')),d=roster.find(x=>x.id===v('who'))
+  if(!mode)fail('Choose Individual, Day shift, Night shift or Group.')
+  if(mode==='one'&&!d)fail('Select a driver from the roster.')
+  if(!m)fail('Select your name from the management roster.')
+  if(!v('from')||!v('to')||v('from')>v('to')||v('to')>today())fail('Enter valid From and To dates through today.')
+  $('author').value=m.name;$('position').value=m.title
+  return {id:crypto.randomUUID(),mode,scope:label[mode]+(mode==='one'?' • '+fullName(d):''),driver:mode==='one'?d.id:null,manager:m.id,from:v('from'),to:v('to'),version:state.version}
+ }
+ async function fingerprint(f){
+  const b=await crypto.subtle.digest('SHA-256',await f.arrayBuffer())
+  return {file:f.name,bytes:f.size,sha256:Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('')}
+ }
+
  let batch,files,shop,rest,names
- function reset(){for(const f of $('controls').querySelectorAll('input, select'))f.disabled=false;drafts.clear();reviews.clear();activeItems=[];clearPaper();$('author').value=$('position').value='';batch=null;$('controls').hidden=true;$('report').innerHTML='';$('err').textContent=''}
- for(const id of ['eld','trip','shop','rest'])$(id).oninput=reset
- $('clear').onclick=()=>{reset();$('eld').value=$('trip').value='';$('people').innerHTML=$('driver').innerHTML='';names=files=null}
+ function reset(){
+  finalized=false;decisions=[];changes=[];manifest=[];invalidate();freeze(false)
+  $('mismatch').hidden=true;$('mismatch').innerHTML='';$('mismatch').inert=$('report').inert=false
+  $('saved').textContent='';$('print').hidden=true
+  for(const b of $('controls').querySelectorAll('button'))b.disabled=false
+  for(const f of $('controls').querySelectorAll('input, select'))f.disabled=false;drafts.clear();reviews.clear();activeItems=[];clearPaper();$('author').value=$('position').value='';batch=null;$('controls').hidden=true;$('report').innerHTML='';$('err').textContent=''}
+ $('clear').onclick=()=>{
+  if(batch&&!finalized&&!confirm('Discard this unsaved audit and reviews?'))return
+  reset();$('eld').value=$('trip').value=$('manager').value=$('who').value=$('to').value=$('from').value='';mode=''
+  for(const b of $('modes').children)b.removeAttribute('aria-pressed')
+  $('pickDriver').hidden=true;$('past').textContent='';names=files=null
+ }
  $('run').onclick=async()=>{
-  reset();for(const id of ['run','clear','eld','trip','shop','rest'])$(id).disabled=true
+  if(busy||batch)return
+  reset();freeze(true);busy=true;$('clear').disabled=true
   try{
+   params=setupValues()
    if(!$('eld').files.length||!$('trip').files.length)fail('Choose both Hours of Service and Trip History files.')
    shop=v('shop');rest=+v('rest')
    if(rest<1||rest>24)fail('Choose 1 to 24 hours of rest between shifts.')
@@ -338,63 +494,107 @@ export function mountAudit(host,state,region,verify){
    await verify()
    const lists=await Promise.all(['eld','trip'].map(async k=>(await Promise.all([...$(k).files].map(f=>read(f,k)))).flat()))
    if(!host.isConnected)return
+   manifest=await Promise.all(['eld','trip'].flatMap(k=>[...$(k).files].map(f=>fingerprint(f))))
    batch=audit(...lists,state,shop,rest)
-   if(!batch.out.length)fail('No active shifts in these logs.')
-   files=['eld','trip'].flatMap(k=>[...$(k).files].map(f=>f.name)).join(' • ')
-   names=uniq(batch.out.map(r=>r.name)).sort()
-   $('driver').innerHTML='<option value="">All drivers</option>'+names.map((n,i)=>'<option value="'+i+'">'+display(n)+'</option>').join('')
-   $('people').innerHTML=names.map((n,i)=>'<label><input type="checkbox" value="'+i+'">'+display(n)+'</label>').join('')
-   $('from').value=batch.out[0].workDay;$('to').value=batch.out.at(-1).workDay;$('period').value='All dates'
-   $('controls').hidden=false;paint()
-  }catch(e){$('err').textContent=e.message}finally{for(const id of ['run','clear','eld','trip','shop','rest'])$(id).disabled=false}
+   comparison=reconcile(state,...lists,batch.out,params)
+   if(!comparison.names.length)fail('No eligible roster dates. Check the selected shift, hire date and rotation anchor.')
+   names=comparison.names
+   files=manifest.map(f=>f.file).join(' • ')
+   $('controls').hidden=$('mismatch').hidden=false;reviewTable();paint()
+   $('mismatch').scrollIntoView({block:'start'})
+  }catch(e){reset();error(e)}finally{busy=false;$('clear').disabled=false}
  }
- $('controls').onchange=e=>{
-  if(['author','position'].includes(e.target.id))return
-  if(e.target.id==='driver')$('people').querySelectorAll('input').forEach(c=>c.checked=false)
-  if(e.target.type==='checkbox')$('driver').value=''
-  if(e.target.id==='to'||e.target.id==='from'&&v('period')==='All dates')$('period').value='Custom'
-  paint()
+ $('controls').onchange=()=>{invalidate();paint()}
+ function reviewTable(){
+  const entries=comparison.exceptions
+  $('mismatch').innerHTML='<h3>3. Review the schedule • '+entries.length+' exceptions</h3><p>Check the schedule and supporting records. Missing data alone cannot establish an absence. Use Data unavailable when evidence is insufficient. Decisions apply to this audit only.</p>'+
+    (entries.length?entries.map((x,i)=>'<details id="issue'+i+'"><summary>'+esc(x.date+' • '+x.name+' • '+x.shift+' • '+x.reason)+' <strong id="result'+i+'">Pending</strong></summary><p>Roster • '+esc(codes[x.code]||x.code)+' • Anchor '+esc(x.anchor||'unknown')+'</p><small>'+esc(x.source)+'</small><div class="row"><label>Review decision<select id="decision'+i+'"><option value="">Choose a decision</option>'+x.options.map(o=>'<option>'+o+'</option>').join('')+'</select></label><label>Reason and supporting record<textarea rows="2" maxlength="1000" id="why'+i+'"></textarea></label><button data-apply="'+i+'">Apply decision</button></div></details>').join(''):'No schedule mismatches detected.')+
+   '<p id="progress"></p><small>Export names outside the regional roster • '+comparison.unknown.length+'. Check spelling and region before making a determination.</small>'
+  const progress=()=>{$('progress').textContent=entries.filter((x,i)=>!decisions[i]).length+' schedule exceptions pending'}
+  progress()
+  $('mismatch').oninput=e=>{
+   const i=e.target.id.match(/\d+$/)?.[0]
+   if(i!=null){decisions[i]=null;$('result'+i).textContent='Pending';progress()}
+  }
+  $('mismatch').onclick=e=>{
+   const i=e.target.dataset.apply
+   if(i==null||finalized)return
+   const decision=v('decision'+i),note=clean(v('why'+i))
+   if(!decision||!note){$('result'+i).textContent='Select a decision and enter supporting evidence.';return}
+   const entry={decision,note,time:new Date().toISOString()}
+   decisions[i]=entry;changes.push({exception:+i,...entry});$('result'+i).textContent=decision
+   $('issue'+i).open=false;progress()
+  }
  }
- function identified(){
-  for(const id of ['author','position']){
-   const field=$(id)
-   field.setCustomValidity(/\p{L}/u.test(field.value)?'':'Enter your '+(id==='author'?'full name':'job title')+' before printing.')
-   if(!field.reportValidity()){field.focus();return false}
+ function summaryRoster(){
+  const covered=comparison.coverage
+  return '<h3>Roster reconciliation</h3><p>Audit '+esc(params.id)+' • Schedule version '+esc(params.version)+' • '+covered.length+' driver(s) in scope. Counts use roster dates from the later of hire, active anchor and review start. Days with an ELD shift start are counted separately from scheduled days. Exceptions reflect reviewer decisions and do not edit attendance.</p>'+
+   table('Driver|Roster anchor|First checked|Days checked|Work or training|ELD days',covered.map(c=>[display(c.name),c.anchor,c.first,c.days,c.expected,c.recorded]))+
+   (comparison.exceptions.length?table('Driver / shift|Date|Roster and discrepancy|Decision and evidence',comparison.exceptions.map((x,i)=>[display(x.name)+' • '+esc(x.shift),esc(x.date),esc((codes[x.code]||x.code)+' • '+x.reason),esc((decisions[i]?.decision||'Pending')+' • '+(decisions[i]?.note||''))])):'<p>No schedule exceptions detected.</p>')+
+   '<p>Unmatched export names across this upload • '+comparison.unknown.length+'. Roster attribution uses name matching. Reviewer attribution is self-selected under the regional management login.</p>'
+ }
+ function invalidate(){
+  if(finalized)return
+  $('preview').hidden=true;$('preview').innerHTML='';$('finalize').hidden=true;clearPaper()
+ }
+ root.addEventListener('input',invalidate)
+ function ready(){
+  if(pending())return false
+  const i=comparison.exceptions.findIndex((x,i)=>!decisions[i])
+  if(i>=0){
+   const el=$('issue'+i);el.open=true;el.scrollIntoView({block:'center'})
+   $('result'+i).textContent='Decision and evidence required before finalization'
+   return false
   }
   return true
  }
- $('print').onclick=async()=>{
-  clearPaper()
-  if(pending()||!identified())return
+ $('previewBtn').onclick=()=>{
+  if(pending()||!paint(true))return
+  $('preview').innerHTML='<h3>Draft for management review</h3>'+$('paper').innerHTML
+  clearPaper();$('preview').hidden=false;$('finalize').hidden=false;$('preview').scrollIntoView({block:'nearest'})
+ }
+ $('finalize').onclick=async()=>{
+  if(busy||finalized||!ready()||$('preview').hidden)return
+  busy=true;$('controls').inert=true;$('report').inert=true;$('mismatch').inert=true;$('clear').disabled=true
   try{
    await verify()
-   if(!host.isConnected||!batch||!identified()||!paint(true))return
+   if(!paint(true))return
+   const body={action:'finalize',...params,sources:manifest,changes,coverage:comparison.coverage,exceptions:comparison.exceptions.map(({options,...x},i)=>({...x,...decisions[i]})),...record}
+   clearPaper()
+   const {saved}=await call(body)
+   finalized=true
+   $('report').inert=$('mismatch').inert=true
+   for(const x of $('controls').querySelectorAll('input,select,button'))x.disabled=true
+   $('finalize').hidden=true;$('print').hidden=false;$('print').disabled=false
+   $('saved').textContent='Saved '+saved+' • '+params.id+' • Print this review or clear to begin another.'
+   $('preview').innerHTML=$('preview').innerHTML.replace('Draft for management review','Saved review')
+   loadRoster(params.manager).catch(error)
+  }catch(e){error(e)}
+  finally{busy=false;$('controls').inert=false;$('clear').disabled=false;if(!finalized)$('report').inert=$('mismatch').inert=false}
+ }
+ $('print').onclick=async()=>{
+  if(!finalized)return
+  try{
+   await verify(true)
+   if(!host.isConnected||!batch)return
+   $('paper').innerHTML=$('preview').innerHTML.replace('<h3>Saved review</h3>','')
    window.addEventListener('afterprint',clearPaper,{once:true})
    window.print()
-  }catch(e){clearPaper();$('err').textContent=e.message}
+  }catch(e){clearPaper();error(e)}
  }
+
  function paint(printing=false){
   clearPaper()
   const showAll=$('allIntervals')?.checked
   $('report').innerHTML='';$('err').textContent=''
   let from=v('from'),to=v('to')
-  const mode=v('period'),limits=[0,1,2,3].map(i=>+v('t'+i))
+  const limits=[0,1,2,3].map(i=>+v('t'+i))
   if(limits.some((n,i)=>!v('t'+i)||n<0||i&&n<=limits[i-1]))return $('err').textContent='Use increasing minute limits.',false
-  if(mode==='All dates'){from=batch.out[0].workDay;to=batch.out.at(-1).workDay}
-  if(from&&['Week','Month'].includes(mode)){
-   const d=new Date(from)
-   if(mode==='Week'){d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);from=d.toISOString().slice(0,10);d.setUTCDate(d.getUTCDate()+6)}
-   else{d.setUTCDate(1);from=d.toISOString().slice(0,10);d.setUTCMonth(d.getUTCMonth()+1,0)}
-   to=d.toISOString().slice(0,10)
-  }
-  $('from').value=from;$('to').value=to
-  const selected=v('driver')!==''?[names[+v('driver')]]:[...$('people').querySelectorAll(':checked')].map(c=>names[+c.value])
   const base=batch.out.filter(r=>r.workDay>=from&&r.workDay<=to&&(!v('shift')||v('shift')===r.shift))
-  const rows=base.filter(r=>!selected.length||selected.includes(r.name))
-  if(!rows.length)return $('err').textContent='No matching shifts. Check dates and driver selection.',false
+  const rows=comparison.out
   const matched=rows.filter(r=>r.after!=null),levels=['Routine','Monitor','Review','Extended','Priority review']
   function level(r){return limits.filter(n=>r.after>n*60).length}
-  const drivers=uniq(rows.map(r=>r.name)).sort()
+  const drivers=names.slice().sort()
   const cut=[0,1,2,3].map(i=>+v('limit'+i))
   if(cut.some((n,i)=>!v('limit'+i)||n<0||!Number.isFinite(n)))return $('err').textContent='Enter nonnegative full-shift review limits.',false
   const [pre,gap,location,edge]=cut
@@ -402,7 +602,7 @@ export function mountAudit(host,state,region,verify){
   for(const r of rows)Object.assign(r,inspectShift(r,config,reviews))
   activeItems=rows.flatMap(r=>r.items.map(x=>({...x,r})))
   const flagged=activeItems.filter(x=>x.flag)
-  const orphan=batch.unmatched.filter(t=>drivers.includes(t.name)&&date(t.start)>=from&&date(t.start)<=to&&!v('shift'))
+  const orphan=batch.unmatched.filter(t=>comparison.coverage.some(c=>c.name===t.name&&date(t.start)>=c.first)&&date(t.start)<=to&&!v('shift'))
   const orphanSummary=orphan.length?'<h3>Trips outside reconstructed shifts</h3><p>'+orphan.length+' driver-attributed trips started in the selected dates outside matched shift windows. Verify adjoining logs, time zones and handoffs. These trips do not count toward review hours.</p>'+table('Driver|Unit|Trip start|Trip end|Destination|Source',orphan.map(t=>[display(t.name),esc(t.vehicle),local(t.start),local(t.end),esc(t.loc),esc(t.src)])):v('shift')?'<small>Use Both shifts to see trips that cannot be assigned to a shift.</small>':''
   const method='Intervals over '+pre+' minutes before departure, '+gap+' between trips, '+limits[0]+' after shop return or '+location+' at unclassified or designated review stops are screened. Standard schedule deviations over '+edge+' minutes are shown separately. Only matched On Duty seconds in flagged gaps count toward review hours. Each second counts once. Breaks, driving, ambiguous gaps and shifts without trips are excluded. No trip record does not establish inactivity.'
   const patterns=[]
@@ -422,7 +622,7 @@ export function mountAudit(host,state,region,verify){
   const finding=x=>'<strong>'+esc(x.kind)+'</strong> • '+local(x.a)+' to '+local(x.b)+' • '+duration(x.b-x.a)+' elapsed • '+duration(x.seconds)+' On Duty'+(x.count?' • included in review hours':' • excluded from review hours')+'<br>'+esc(x.text)+'<small>'+esc(x.evidence)+'</small>'
   const disposition=x=>x.review.status||x.review.note?'<small>Management review — '+esc(x.review.status||'Pending')+' • '+esc(x.review.note||'No explanation entered')+'</small>':''
 
-  let html='<section><strong>RESOURCE TRANSPORT &nbsp; / &nbsp; '+region.toUpperCase()+' &nbsp; / &nbsp; CONFIDENTIAL</strong><h2>RT Driver Audit • '+$('shift').selectedOptions[0].textContent+'</h2>'+from+' through '+to+' • Eastern time • '+esc(shop)+' • '+drivers.length+' driver(s)'+
+  let html='<section><strong>RESOURCE TRANSPORT &nbsp; / &nbsp; '+region.toUpperCase()+' &nbsp; / &nbsp; CONFIDENTIAL</strong><h2>RT Driver Audit • '+esc(params.scope)+'</h2>'+from+' through '+to+' • Eastern time • '+esc(shop)+' • '+drivers.length+' driver(s)'+
   '<div class="row">'+[['Shifts',rows.length],['Full shift time',total(rows,'span')],['Matched returns',matched.length+' / '+rows.length],['Elapsed after return',total(rows,'after')],['On Duty after return',total(rows,'on')],['Mean per match',avg(matched)]].map(([k,n])=>'<div class="k">'+k+'<b>'+n+'</b></div>').join('')+'</div>'+
   '<p>Durations are h:mm:ss. Full shift includes breaks. Only matched final trips contribute to return totals and averages. A dash means unavailable. Time after arrival may include inspections, repairs, paperwork or other work. Records alone cannot establish unworked time, pay or intent.</p>'+
   table('Driver|Shifts|Complete|Shift hours|Matched|Elapsed after|On Duty after|Avg. elapsed|Extended or higher',drivers.map(n=>{
@@ -430,7 +630,7 @@ export function mountAudit(host,state,region,verify){
    return [display(n),a.length,a.filter(r=>r.span!=null).length,total(a,'span'),m.length,total(m,'after'),total(m,'on'),avg(m),count>=2?'<em class="c3">'+count+' repeated</em>':count]
   }))
   html+='<p>'+levels.map((l,i)=>l+' '+(i===4?'&gt; '+limits[3]:'≤ '+limits[i])+' min').join(' • ')+'</p>'
-  html+=fullSummary+orphanSummary+'<h3>Interval review</h3><p>Review notes stay in this tab and appear in detailed prints. Save the PDF before leaving. A completed disposition needs an explanation to remove hours from the open total.</p><label><input id="allIntervals" type="checkbox" '+(showAll?'checked':'')+'> Include routine intervals</label><div id="findings"></div>'
+  html+=fullSummary+orphanSummary+'<h3>Interval review</h3><p>Applied decisions are saved on finalization. Retain the detailed PDF for the full findings. A completed disposition needs an explanation to remove hours from the open total.</p><label><input id="allIntervals" type="checkbox" '+(showAll?'checked':'')+'> Include routine intervals</label><div id="findings"></div>'
   if(v('layout')!=='Summary only'){
    html+='<h3>Shift details</h3>'+table('Driver / shift start date|Shift / truck|On Duty|Final shop arrival|Off Duty|Full span|Elapsed after|On Duty after|Level / checks|Pad / peer mean',rows.map(r=>{
     const peers=base.filter(p=>p.name!==r.name&&p.shift===r.shift&&r.assignment&&p.assignment===r.assignment&&p.after!=null)
@@ -442,7 +642,7 @@ export function mountAudit(host,state,region,verify){
   }
   html+='<p>Shifts split after '+rest+' hours of rest. Scheduled day/night takes precedence. Otherwise starts before 11:00 are day, later starts night. Check inferred shifts and incomplete logs against dispatch. Trip timestamps use the precision supplied by Samsara.</p>'
   html+='<small>Batch checks • '+batch.duplicates+' duplicate rows removed • '+batch.unmatched.length+' trip rows outside matched driver windows. Incomplete spans excluded from hours.</small>'
-  if(!selected.length&&!v('shift')&&mode==='All dates'&&batch.unmatched.length)html+='<details class="ui"><summary>Inspect unassigned or unmatched trips</summary>'+table('Driver|Truck|End|Destination|Source',batch.unmatched.map(t=>[display(t.name),esc(t.vehicle),local(t.end),esc(t.loc),esc(t.src)]))+'</details>'
+  if(mode==='both'&&batch.unmatched.length)html+='<details class="ui"><summary>Inspect unassigned or unmatched trips</summary>'+table('Driver|Truck|End|Destination|Source',batch.unmatched.map(t=>[display(t.name),esc(t.vehicle),local(t.end),esc(t.loc),esc(t.src)]))+'</details>'
   if(v('layout')==='Include event history')for(const r of rows)html+='<h3>'+display(r.name)+' • '+r.workDay+'</h3>'+table('Start|End|Event|Location / remark|Source',r.evidence.map(t=>[local(t.start),local(t.end),esc(t.status||'Trip '+t.vehicle),esc([t.from,t.loc,t.remark].filter(Boolean).join(' • ')),esc(t.src)]))
   $('report').innerHTML=html+'<small>Imported files • '+esc(files)+'</small></section>'
   const renderFindings=()=>{
@@ -471,7 +671,8 @@ export function mountAudit(host,state,region,verify){
     $('note'+i).oninput=()=>$('note'+i).setCustomValidity('')
     return
    }
-   if(!discard)reviews.set(x.id,{status,note})
+   if(!discard){reviews.set(x.id,{status,note});changes.push({interval:x.id,status,note,time:new Date().toISOString()})}
+   invalidate()
    drafts.delete(i)
    lock()
    if(drafts.size){
@@ -486,8 +687,8 @@ export function mountAudit(host,state,region,verify){
 
   if(printing){
    const by=esc(clean(v('author')))+', '+esc(clean(v('position')))
-   const scope=$('shift').selectedOptions[0].textContent
-   const sources=uniq(rows.flatMap(r=>r.evidence.map(t=>t.src.replace(/ · row \d+$/,''))))
+   const scope=esc(params.scope)
+   const sources=uniq([...rows.flatMap(r=>r.evidence.map(t=>t.src.replace(/ · row \d+$/,''))),...comparison.exceptions.flatMap(x=>x.source.split(' • ').filter(v=>v.includes(' · row ')).map(v=>v.replace(/ · row \d+$/,'')))])
    const readable=d=>new Date(d+'T12:00:00Z').toLocaleDateString('en-US',{timeZone:'UTC',dateStyle:'long'})
    const reportDate=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',dateStyle:'long'}).format(new Date())
    const summary=v('layout')==='Summary only',events=v('layout')==='Include event history'
@@ -503,7 +704,9 @@ export function mountAudit(host,state,region,verify){
      return [display(n),a.length,m.length,total(a,'span'),total(m,'after'),total(m,'on'),avg(m),m.filter(r=>level(r)>=3).length]
     }))+
     '<p>All times are Eastern. Durations use hours, minutes and seconds. A dash indicates unavailable data. Incomplete spans are excluded from full hours. Unmatched returns are excluded from return totals and means.</p>'
-   doc+=fullSummary+(summary?'':orphanSummary)
+   const unresolved=flagged.filter(x=>!['Work verified','Resolved','Record corrected'].includes(x.review.status)).length
+   doc+='<p><strong>Outstanding review</strong> • '+unresolved+' flagged intervals remain open. '+decisions.filter(x=>x?.decision==='Data unavailable').length+' schedule exceptions lack sufficient data. Saving this statement does not resolve open findings.</p>'
+   doc+=summaryRoster()+fullSummary+(summary?'':orphanSummary)
    if(!summary){
     doc+='<h3>3. Chronological duty-status and trip review</h3>'
     for(const r of ordered){
@@ -519,13 +722,14 @@ export function mountAudit(host,state,region,verify){
    const n=summary?3:4
    doc+='<h3>'+n+'. Record reconciliation and sources</h3><p>Shifts are separated by '+rest+' hours of rest. Scheduled shift assignments take precedence. For inferred shifts, starts before 11:00 are classified as day and later starts as night. Check inferred assignments and incomplete records against dispatch.</p>'+
     '<p>Review levels in minutes • '+levels.map((l,i)=>l+(i===4?' above '+limits[3]:' through '+limits[i])).join(' • ')+'. These levels prioritize review. They do not establish whether the driver performed work, received pay or acted intentionally.</p>'+
-    '<small>Source files for these shifts — '+esc(sources.join(' • '))+'</small>'+(events?'<p>Exhibit A contains the underlying entries for the selected shifts.</p>':'')+
+    '<small>Source files for these shifts — '+esc(sources.join(' • ')||'See saved audit record for upload manifest')+'</small>'+(events?'<p>Exhibit A contains the underlying entries for the selected shifts.</p>':'')+
     '<div class="sign"><h3>'+(n+1)+'. Submission</h3><p>Submitted for Fleet Operations management review. Inspections, maintenance, paperwork and other work may occur after arrival. The records do not establish when the employee left the premises.</p>'+
     '<p><strong>Prepared by</strong> &nbsp; '+by+'</p><p>Signature ___________________________________ &nbsp; Date __________________</p><p>Received by _________________________________ &nbsp; Date __________________</p></div>'
    if(events){
     doc+='<h3 class="exhibit">Exhibit A &nbsp; | &nbsp; Supporting duty and trip records</h3>'
     for(const r of ordered)doc+='<h3>'+display(r.name)+' • '+r.workDay+'</h3>'+table('Start|End|Event|Location and remarks|Source',r.evidence.map(t=>[local(t.start),local(t.end),esc(t.status||'Trip '+t.vehicle),esc([t.from,t.loc,t.remark].filter(Boolean).join(' • ')),esc(t.src)]))
    }
+   record={config,limits,rest,layout:v('layout'),coverage:comparison.coverage,unmatchedNames:comparison.unknown.length,totals:{shifts:rows.length,matched:matched.length,span:total(rows,'span'),review:total(rows,'review'),open:total(rows,'open')},checks:flagged.map(x=>({name:x.r.name,kind:x.kind,start:x.a,end:x.b,on:x.seconds,count:x.count,review:x.review})),reviews:[...reviews]}
    $('paper').innerHTML=doc
   }
   return true
