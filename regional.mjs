@@ -43,14 +43,19 @@ export default {async fetch(req,env){try{
   const db=env.DB
   await db.prepare('CREATE TABLE IF NOT EXISTS rt_auditors (id TEXT PRIMARY KEY,name TEXT NOT NULL,title TEXT NOT NULL,created TEXT NOT NULL,retired TEXT)').run()
   await db.prepare('CREATE TABLE IF NOT EXISTS rt_reviews (id TEXT PRIMARY KEY,created TEXT NOT NULL,auditor TEXT NOT NULL,scope TEXT NOT NULL,start TEXT NOT NULL,finish TEXT NOT NULL,record TEXT NOT NULL)').run()
+  await db.prepare('CREATE TABLE IF NOT EXISTS rt_review_changes (audit_id TEXT NOT NULL,revision INTEGER NOT NULL,entry TEXT NOT NULL,PRIMARY KEY(audit_id,revision))').run()
   if(req.method==='GET'){
    const id=url.searchParams.get('id')
    if(id){
     const row=await db.prepare('SELECT * FROM rt_reviews WHERE id=?').bind(id).first()
-    return row?json(row):json({error:'Audit not found'},404)
+    if(!row)return json({error:'Audit not found'},404)
+    const entries=await db.prepare('SELECT entry FROM rt_review_changes WHERE audit_id=? ORDER BY revision').bind(id).all()
+    return json({...row,revisions:entries.results.map(r=>JSON.parse(r.entry))})
    }
    const managers=(await db.prepare('SELECT id,name,title FROM rt_auditors WHERE retired IS NULL ORDER BY name COLLATE NOCASE').all()).results
-   const history=(await db.prepare('SELECT id,created,auditor,scope,start,finish FROM rt_reviews ORDER BY created DESC LIMIT 100').all()).results
+   const term='%'+(url.searchParams.get('search')||'').trim().slice(0,120)+'%'
+   const offset=Math.max(0,parseInt(url.searchParams.get('offset'),10)||0)
+   const history=(await db.prepare(`SELECT id,created,auditor,scope,start,finish,(SELECT COUNT(*) FROM rt_review_changes WHERE audit_id=rt_reviews.id) AS revisions FROM rt_reviews WHERE id LIKE ? OR auditor LIKE ? OR scope LIKE ? OR start LIKE ? OR finish LIKE ? OR EXISTS(SELECT 1 FROM json_each(rt_reviews.record,'$.coverage') AS d WHERE json_extract(d.value,'$.name') LIKE ?) ORDER BY created DESC,id DESC LIMIT 100 OFFSET ?`).bind(term,term,term,term,term,term,offset).all()).results
    return json({managers,history})
   }
   if(req.method!=='POST')return json({error:'Unsupported method'},405)
@@ -68,6 +73,23 @@ export default {async fetch(req,env){try{
   if(body.action==='retire'){
    await db.prepare('UPDATE rt_auditors SET retired=? WHERE id=?').bind(now,m.id).run()
    return json({ok:true})
+  }
+  if(body.action==='revise'){
+   const {id,revision,kind,index,value,reason}=body
+   if(!valid(id,60)||!Number.isInteger(revision)||revision<0||!valid(reason,1500)||!valid(value,1500))return json({error:'Select a reviewer and enter the change and supporting evidence.'},400)
+   const original=await db.prepare('SELECT record FROM rt_reviews WHERE id=?').bind(id).first()
+   if(!original)return json({error:'Audit not found'},404)
+   const audit=JSON.parse(original.record)
+   const scheduleEntry=kind==='schedule',item=(scheduleEntry?audit.exceptions:audit.checks)?.[index]
+   const allowed=scheduleEntry?['Approved off','Unapproved off','Schedule correction','Verified work','Data unavailable']:['Pending','Awaiting explanation','Dispatch review','Work verified','Record corrected','Resolved']
+   if(!['schedule','interval','note','review'].includes(kind))return json({error:'Unknown change type'},400)
+   if(['schedule','interval'].includes(kind)){
+    if(!Number.isInteger(index)||index<0||!item||!allowed.includes(value))return json({error:'Invalid finding or decision'},400)
+    if(scheduleEntry&&['Approved off','Unapproved off'].includes(value)&&!['Approved off','Unapproved off'].includes(item.decision)&&!/^Absence on roster|^Scheduled shift without matching work/.test(item.reason||''))return json({error:'This exception is not a time-off decision.'},400)
+   }else if(index!==-1)return json({error:'Invalid review reference'},400)
+   const change={kind,index,value:value.trim(),reason:reason.trim(),reviewer:{id:m.id,name:m.name,title:m.title},saved:now,revision:revision+1}
+   const put=await db.prepare('INSERT OR IGNORE INTO rt_review_changes(audit_id,revision,entry) SELECT ?,?,? WHERE (SELECT COALESCE(MAX(revision),0) FROM rt_review_changes WHERE audit_id=?)=? AND EXISTS(SELECT 1 FROM rt_auditors WHERE id=? AND retired IS NULL)').bind(id,revision+1,JSON.stringify(change),id,revision,m.id).run()
+   return put.meta.changes?json(change):json({error:'The audit or reviewer changed. Reopen History and review the latest version before saving.'},409)
   }
   const day=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d
   if(body.action!=='finalize'||!day(body.from)||!day(body.to)||body.from>body.to||body.to>today()||!valid(body.scope,240)||!Array.isArray(body.exceptions)||!Array.isArray(body.changes)||!body.sources?.length||!valid(body.id,60))return json({error:'Incomplete audit record'},400)
