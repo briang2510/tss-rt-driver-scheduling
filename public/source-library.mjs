@@ -223,8 +223,10 @@ export function mountLibrary({$,v,region,roster,state,esc,table,date,stamp,drive
     if(!result.duplicate)result=await (await request(query,{method:'POST',headers:{'Content-Type':'application/json'},body})).json()
     if(result.duplicate){duplicate++;notes.push(file.name+' · already saved as '+result.filename)}
     else saved++
+    const inferred=rows.filter(r=>r.dstBasis)
+    if(inferred.length)notes.push('Clock change · inferred Eastern offsets for '+inferred.length+' trips in '+file.name+' ('+inferred.slice(0,10).map(r=>r.src.slice(file.name.length+3)).join(', ')+(inferred.length>10?', …':'')+'). Check the audit for details.')
     excluded.delete(sha)
-   }catch(e){errors++;notes.push(file.name+' · '+e.message)}
+   }catch(e){errors++;notes.push(e.message.startsWith(file.name)?e.message:file.name+' · '+e.message)}
   }
   if(!errors)$('eld').value=$('trip').value=''
   $('libResult').textContent=[saved+' saved · '+duplicate+' duplicates skipped · '+errors+' failed',...notes].join('\n')
