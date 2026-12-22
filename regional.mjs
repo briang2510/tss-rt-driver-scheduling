@@ -38,6 +38,47 @@ export default {async fetch(req,env){try{
   const e=Date.now()+8*3600000,v=`${r}.${e}`;return json({role:r},200,{'Set-Cookie':cookie(`${v}.${await sign(v,env.SESSION_SECRET)}`,28800)});
  }
  if(p==='/api/logout'&&req.method==='POST')return json({},200,{'Set-Cookie':cookie('',0)});
+ if(p==='/api/driver-audit'){
+  if(role!=='admin')return json({error:'Management sign-in required'},403)
+  const db=env.DB
+  await db.prepare('CREATE TABLE IF NOT EXISTS rt_auditors (id TEXT PRIMARY KEY,name TEXT NOT NULL,title TEXT NOT NULL,created TEXT NOT NULL,retired TEXT)').run()
+  await db.prepare('CREATE TABLE IF NOT EXISTS rt_reviews (id TEXT PRIMARY KEY,created TEXT NOT NULL,auditor TEXT NOT NULL,scope TEXT NOT NULL,start TEXT NOT NULL,finish TEXT NOT NULL,record TEXT NOT NULL)').run()
+  if(req.method==='GET'){
+   const id=url.searchParams.get('id')
+   if(id){
+    const row=await db.prepare('SELECT * FROM rt_reviews WHERE id=?').bind(id).first()
+    return row?json(row):json({error:'Audit not found'},404)
+   }
+   const managers=(await db.prepare('SELECT id,name,title FROM rt_auditors WHERE retired IS NULL ORDER BY name COLLATE NOCASE').all()).results
+   const history=(await db.prepare('SELECT id,created,auditor,scope,start,finish FROM rt_reviews ORDER BY created DESC LIMIT 100').all()).results
+   return json({managers,history})
+  }
+  if(req.method!=='POST')return json({error:'Unsupported method'},405)
+  const body=await req.json(),now=new Date().toISOString()
+  const valid=(v,n)=>typeof v==='string'&&v.trim().length>0&&v.length<=n
+  if(body.action==='add'){
+   if(!valid(body.name,100)||!valid(body.title,130)||!/[\p{L}]/u.test(body.name)||!/[\p{L}]/u.test(body.title))return json({error:'Enter a name and job title'},400)
+   const id=crypto.randomUUID()
+   const result=await db.prepare('INSERT INTO rt_auditors(id,name,title,created) SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM rt_auditors WHERE lower(name)=lower(?) AND retired IS NULL)').bind(id,body.name.trim(),body.title.trim(),now,body.name.trim()).run()
+   return result.meta.changes?json({id}):json({error:'Name already active. Use a distinguishing initial if needed.'},409)
+  }
+  if(!valid(body.manager,60))return json({error:'Select a manager'},400)
+  const m=await db.prepare('SELECT * FROM rt_auditors WHERE id=? AND retired IS NULL').bind(body.manager).first()
+  if(!m)return json({error:'Reviewer is no longer active. Refresh the roster.'},409)
+  if(body.action==='retire'){
+   await db.prepare('UPDATE rt_auditors SET retired=? WHERE id=?').bind(now,m.id).run()
+   return json({ok:true})
+  }
+  const day=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d
+  if(body.action!=='finalize'||!day(body.from)||!day(body.to)||body.from>body.to||body.to>today()||!valid(body.scope,240)||!Array.isArray(body.exceptions)||!Array.isArray(body.changes)||!body.sources?.length||!valid(body.id,60))return json({error:'Incomplete audit record'},400)
+  if(body.exceptions.some(x=>!x||!valid(x.note,1000)||!['Approved off','Unapproved off','Schedule correction','Verified work','Data unavailable'].includes(x.decision)))return json({error:'Complete every schedule review and evidence note.'},400)
+  const row=await db.prepare('SELECT version FROM app_state WHERE id=1').first()
+  if(row.version!==body.version)return json({error:'Schedule changed. Start a new audit with the latest roster.'},409)
+  const record=JSON.stringify({...body,reviewer:{id:m.id,name:m.name,title:m.title},saved:now})
+  if(enc.encode(record).length>950000)return json({error:'Review is too large. Split the date range.'},413)
+  const result=await db.prepare('INSERT OR IGNORE INTO rt_reviews(id,created,auditor,scope,start,finish,record) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?) AND EXISTS(SELECT 1 FROM rt_auditors WHERE id=? AND retired IS NULL)').bind(body.id,now,m.name+' — '+m.title,body.scope,body.from,body.to,record,body.version,m.id).run()
+  return result.meta.changes?json({saved:now}):json({error:'Audit already recorded or roster changed. Check audit history.'},409)
+ }
  if(p==='/api/state'&&req.method==='GET'){
   if(!env.ADMIN_PASSWORD||!env.DAY_LEAD_PASSWORD||!env.NIGHT_LEAD_PASSWORD||!env.SESSION_SECRET||env.SESSION_SECRET.length<32)return json({error:'Setup incomplete: configure Worker secrets'},503);
   if(env.DRIVER_PASSWORD&&!role)return json({role:null,locked:true});
@@ -93,3 +134,4 @@ export default {async fetch(req,env){try{
  }
  return json({error:'Not found'},404);
  }catch(e){console.error(e);return json({error:'Request failed. Check database setup or input.'},500)}}};
+

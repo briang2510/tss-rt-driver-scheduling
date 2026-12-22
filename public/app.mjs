@@ -52,7 +52,7 @@ function login(){return `<div class="panel"><h2>${view==='driver'?'Enter '+regio
 function render(){ $('demo').hidden=!demo;$('nav').innerHTML=locked?'':[['driver','Driver schedule'],['lead','Shift leads 🔒'],['admin','Management 🔒']].map(([v,l])=>`<button data-view="${v}" class="${view===v?'active':''}">${l}</button>`).join('')+(role?'<button data-act="logout">Sign out</button>':'');$('app').innerHTML=locked?login():view==='driver'?(locked?login():driverView()):view==='lead'?(['D','N'].includes(role)?leadView():login()):role==='admin'?adminView():login()
  const host=$('shopAudit')
  if(host&&role==='admin'&&!locked)import('./shop-audit.mjs').then(({mountAudit})=>{
-  if(host.isConnected)mountAudit(host,state,region,async()=>{
+  if(host.isConnected)mountAudit(host,state,region,api,async()=>{
    const current=await api('state')
    if(current.locked||current.role!=='admin'||!host.isConnected){host.remove();throw Error('Management sign-in required')}
    if(current.version!==state.version)throw Error('Schedule changed. Reload the portal and run again.')
