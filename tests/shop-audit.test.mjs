@@ -142,3 +142,48 @@ test('ELD off-duty coverage is a possible missed day, never a recorded call-off'
  assert.equal(result.exceptions[0].attendanceType,'Possible missed shift')
  assert.equal(result.exceptions[0].decision,undefined)
 })
+
+const rollbackTrip=(...rows)=>file('Driver,Asset,Start Location,Start Time,End Location,End Time,Duration (minutes)\n'+rows.join('\n'),'trip')
+const crossing='Alex Example,Unit1,Gate,11/01/2026 1:09 AM,Plant,11/01/2026 1:09 AM,60'
+const short='Alex Example,Unit1,Plant,11/01/2026 1:26 AM,Yard,11/01/2026 1:27 AM,2'
+test('repeated hour uses elapsed minutes and same-vehicle continuity regardless of export order',async()=>{
+ for(const rows of [[short,crossing],[crossing,short]]){
+  const parsed=await rollbackTrip(...rows)
+  const first=parsed.find(x=>x.loc==='Plant'),second=parsed.find(x=>x.loc==='Yard')
+  assert.equal(first.start,Date.parse('2026-11-01T05:09Z')/1000)
+  assert.equal(first.end-first.start,3600)
+  assert.equal(second.start,Date.parse('2026-11-01T06:26Z')/1000)
+  assert.equal(second.end-second.start,60)
+  assert.match(second.dstBasis,/same truck, driver and stop/)
+  const driverLogs=[
+   {name:'alex example',start:first.start-3600,end:second.end+1800,status:'ON DUTY',vehicle:'Unit1',src:'test'},
+   {name:'alex example',start:second.end+1800,end:second.end+3600,status:'OFF DUTY',vehicle:'Unit1',src:'test'}
+  ]
+  const result=audit(driverLogs,parsed,{drivers:[]},'Yard').out[0]
+  assert.equal(result.after,1800)
+  assert.match(result.flags.join(),/inferred trip offsets/)
+ }
+})
+test('a trip before the rollback anchor can be placed in the daylight hour',async()=>{
+ const before='Alex Example,Unit1,Yard,11/01/2026 1:02 AM,Gate,11/01/2026 1:05 AM,3'
+ const [trip]=await rollbackTrip(before,crossing)
+ assert.equal(trip.start,Date.parse('2026-11-01T05:02Z')/1000)
+})
+test('unresolved or inconsistent clocks stop the import instead of defaulting to a time zone',async()=>{
+ for(const rows of [[short],[short,crossing.replace('Unit1','Other')],[short,crossing.replace('Alex','Another')],
+  [short,crossing.replace('Plant','Other')],[short,crossing.replace(',60',',99')],[short.slice(0,-1),crossing]]){
+  await assert.rejects(rollbackTrip(...rows),/Repeated Eastern hour/)
+ }
+ await assert.rejects(rollbackTrip('Alex,Unit1,Gate,03/08/2026 2:05 AM,Yard,03/08/2026 3:00 AM,55'),/Invalid Eastern time/)
+ await assert.rejects(file('Driver,Date,Status,Start Time,End Time\nAlex,11/01/2026,ON DUTY,1:10 AM,2:10 AM','eld'),/ambiguous Eastern time/)
+})
+test('explicit offsets and inferred copies of one trip count once',async()=>{
+ const explicit=crossing.replace('AM,Plant','AM EDT,Plant').replace('AM,60','AM EST,60')
+ const rows=await rollbackTrip(explicit,crossing)
+ assert.equal(rows[0].dstBasis,undefined)
+ for(const list of [rows,rows.slice().reverse()]){
+  const batch=audit([],list,{drivers:[]},'Yard')
+  assert.equal(batch.duplicates,1)
+  assert.equal(batch.unmatched[0].dstBasis,undefined)
+ }
+})
