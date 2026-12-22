@@ -36,3 +36,58 @@ test('fall clock change uses actual elapsed time',async()=>{
  const [r]=await file('Driver,Date,Status,Start Time,End Time,Duration\nExample,11/1/2026,OFF DUTY,12:00:00 AM EDT,12:00:00 AM EST,25:00:00','eld')
  assert.equal(r.end-r.start,90000)
 })
+
+import {inspectShift,unionSeconds} from '../public/shop-audit.mjs'
+test('union does not double count nested, touching or overlapping windows',()=>{
+ assert.equal(unionSeconds([[4,10],[2,8],[5,6],[10,13],[15,17]]),13)
+})
+test('no matching trips are a coverage gap with separate On Duty hours',()=>{
+ const x=inspectShift(run([]))
+ assert.equal(x.noTrip,8*3600+7080)
+ assert.equal(x.review,null)
+ assert.equal(x.open,null)
+ assert.equal(x.items[0].kind,'Record reconciliation')
+})
+test('review includes first and last gaps, excludes rest and a conflicting intermediate gap',()=>{
+ const r=run(),x=inspectShift(r)
+ assert.equal(x.review,7200+7080)
+ assert.equal(x.items.find(i=>i.kind==='Between trips').count,false)
+ const id=x.items.find(i=>i.kind==='Shop return').id
+ const marks=new Map([[id,{status:'Work verified',note:''}]])
+ assert.equal(inspectShift(r,{},marks).open,x.review)
+ marks.get(id).note='Dispatch confirmed inspection'
+ assert.equal(inspectShift(r,{},marks).open,7200)
+ assert.equal(inspectShift(r,{},marks).review,x.review)
+})
+test('changing a location classification never changes the underlying event',()=>{
+ const r=run(),a=r.evidence.filter(t=>!t.status)
+ a[0].loc=a[1].from='Loading site'
+ const x=r.evidence.find(t=>t.status==='DRIVING')
+ x.status='ON DUTY'
+ const cfg={gap:400,location:30,sites:'Loading site'}
+ const gap=c=>inspectShift(r,c).items.find(i=>i.kind==='Between trips')
+ assert.equal(gap(cfg).flag,false)
+ assert.equal(gap({...cfg,watch:'Loading site'}).flag,true)
+ assert.equal(gap({...cfg,watch:'Loading site'}).seconds,18000)
+ assert.equal(a[0].loc,'Loading site')
+})
+test('conflicting truck, gaps and missing final status cannot inflate review hours',()=>{
+ assert.equal(inspectShift(run([{...trips[1],vehicle:'999'}])).review,null)
+ assert.equal(inspectShift(run(trips,logs.slice(0,-1))).review,null)
+ const copy=structuredClone(logs);copy[1].start+=80
+ assert.equal(inspectShift(run(trips,copy)).review,null)
+})
+test('short returns to duty and trip overlap with rest are described but never counted as work',()=>{
+ const r=run([trips[0],{...trips[1],end:trips[1].end+90}])
+ const check=inspectShift(r)
+ for(const kind of ['Trip during rest','Brief Off Duty interval']){
+  const item=check.items.find(x=>x.kind===kind)
+  assert.equal(item.count,false)
+  assert.equal(item.seconds,0)
+ }
+})
+test('unassigned use during a gap excludes the truck from matched review seconds',()=>{
+ const x=run([...trips,{...trips[0],name:'unassigned',start:trips[0].end+10,end:trips[0].end+600}])
+ assert.equal(x.after,null)
+ assert.equal(inspectShift(x).review,null)
+})
