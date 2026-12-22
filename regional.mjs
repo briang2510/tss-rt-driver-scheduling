@@ -54,7 +54,7 @@ export default {async fetch(req,env){try{
    if(url.searchParams.get('view')==='drivers'){
     // Page by filing time, not by driver name. No compressed reports or full source logs in this listing.
     const cursor=url.searchParams.get('before')||'',lastId=url.searchParams.get('lastId')||''
-    const result=await db.prepare(`SELECT id,created,scope,start,finish,auditor,
+    const result=await db.prepare(`SELECT id,created,scope,start,finish,auditor,json_extract(record,'$.draft') AS draft,
      json_extract(record,'$.coverage') AS coverage,
      (SELECT json_group_array(json_object('id',e.value->>'id','name',e.value->>'name','reason',e.value->>'reason','attendanceType',e.value->>'attendanceType','decision',e.value->>'decision')) FROM json_each(record,'$.exceptions') e) AS exceptions,
      (SELECT json_group_array(json_object('name',c.value->>'name')) FROM json_each(record,'$.checks') c) AS checks,
@@ -76,7 +76,7 @@ export default {async fetch(req,env){try{
    const managers=(await db.prepare('SELECT id,name,title FROM rt_auditors WHERE retired IS NULL ORDER BY name COLLATE NOCASE').all()).results
    const term='%'+(url.searchParams.get('search')||'').trim().slice(0,120)+'%'
    const offset=Math.max(0,parseInt(url.searchParams.get('offset'),10)||0)
-   const history=(await db.prepare(`SELECT id,created,auditor,scope,start,finish,(SELECT COUNT(*) FROM rt_review_changes WHERE audit_id=rt_reviews.id) AS revisions FROM rt_reviews WHERE id LIKE ? OR auditor LIKE ? OR scope LIKE ? OR start LIKE ? OR finish LIKE ? OR EXISTS(SELECT 1 FROM json_each(rt_reviews.record,'$.coverage') AS d WHERE json_extract(d.value,'$.name') LIKE ?) ORDER BY created DESC,id DESC LIMIT 100 OFFSET ?`).bind(term,term,term,term,term,term,offset).all()).results
+   const history=(await db.prepare(`SELECT id,created,auditor,scope,start,finish,json_extract(record,'$.draft') AS draft,(SELECT COUNT(*) FROM rt_review_changes WHERE audit_id=rt_reviews.id) AS revisions FROM rt_reviews WHERE id LIKE ? OR auditor LIKE ? OR scope LIKE ? OR start LIKE ? OR finish LIKE ? OR EXISTS(SELECT 1 FROM json_each(rt_reviews.record,'$.coverage') AS d WHERE json_extract(d.value,'$.name') LIKE ?) ORDER BY created DESC,id DESC LIMIT 100 OFFSET ?`).bind(term,term,term,term,term,term,offset).all()).results
    return json({managers,history})
   }
   if(req.method!=='POST')return json({error:'Unsupported method'},405)
@@ -101,6 +101,7 @@ export default {async fetch(req,env){try{
    const original=await db.prepare('SELECT record FROM rt_reviews WHERE id=?').bind(id).first()
    if(!original)return json({error:'Audit not found'},404)
    const audit=JSON.parse(original.record)
+   if(audit.draft)return json({error:'Finish the draft and file it before recording corrections or sign-off.'},409)
    let driverId=null
    if(kind==='attendance'||kind==='signoff'){
     if(!isChad(m.name))return json({error:'Select Chad Kerns from the active management roster for this review.'},403)
@@ -129,15 +130,57 @@ export default {async fetch(req,env){try{
    return put.meta.changes?json(change):json({error:'The audit or reviewer changed. Reopen History and review the latest version before saving.'},409)
   }
   const day=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d
-  if(body.action!=='finalize'||!day(body.from)||!day(body.to)||body.from>body.to||body.to>today()||!valid(body.scope,240)||!Array.isArray(body.exceptions)||!Array.isArray(body.changes)||!body.sources?.length||!valid(body.id,60))return json({error:'Incomplete audit record'},400)
-  if(body.exceptions.some(x=>!x||!valid(x.note,1000)||!['Approved off','Unapproved off','Schedule correction','Verified work','Data unavailable'].includes(x.decision)))return json({error:'Complete every schedule review and evidence note.'},400)
+  const draft=body.action==='autosave',updating=body.draftVersion>0
+  if((!draft&&body.action!=='finalize')||!day(body.from)||!day(body.to)||body.from>body.to||body.to>today()||!valid(body.scope,240)||!Array.isArray(body.exceptions)||!Array.isArray(body.changes)||body.changes.some(x=>!x||typeof x!=='object')||!Array.isArray(body.sources)||!body.sources.length||!valid(body.id,60))return json({error:'Incomplete audit record'},400)
+  if(body.exceptions.some(x=>{
+   if(!x)return true
+   if(draft&&x.decision==null&&x.note==null)return false
+   return !valid(x.note,1000)||!['Approved off','Unapproved off','Schedule correction','Verified work','Data unavailable'].includes(x.decision)||(Array.isArray(x.options)&&!x.options.includes(x.decision))
+  }))return json({error:'Complete every schedule review and evidence note.'},400)
+  const actor={id:m.id,name:m.name,title:m.title}
+  const conflict=()=>json({error:'This draft changed or was filed elsewhere. Reopen it from History to see the latest copy.'},409)
+  let prior=null
+  if(draft||updating){
+   if(!Number.isSafeInteger(body.draftVersion)||body.draftVersion<0||!valid(body.writeId,60)||!valid(body.printSnapshot,1800000)||!Array.isArray(body.coverage)||!Array.isArray(body.checks))return json({error:'Incomplete draft. Reload the portal and try again.'},400)
+   if(draft&&!updating&&(isChad(m.name)||!valid(body.workspace,1800000)))return json({error:'Only runs prepared by another reviewer are automatically saved for Chad Kerns.'},400)
+   const saved=await db.prepare('SELECT record FROM rt_reviews WHERE id=?').bind(body.id).first()
+   if(saved){
+    prior=JSON.parse(saved.record)
+    // A retry after a lost response must not create or advance a second record.
+    if(prior.writeId===body.writeId&&prior.lastEditor?.id===m.id&&!!prior.draft===draft)return json({saved:prior.saved,draft,version:prior.draftVersion})
+    if(!updating||!prior.draft||prior.draftVersion!==body.draftVersion)return conflict()
+    if(m.id!==prior.reviewer.id&&!isChad(m.name))return json({error:'Select the original preparer or Chad Kerns to continue this draft.'},403)
+    const fixed=['mode','scope','driver','from','to','version','sources','coverage','rest','shop']
+    const issues=list=>list.map(({decision,note,time,...entry})=>entry)
+    if(fixed.some(k=>JSON.stringify(body[k])!==JSON.stringify(prior[k]))||JSON.stringify(issues(body.exceptions))!==JSON.stringify(issues(prior.exceptions)))return conflict()
+   }else if(updating)return conflict()
+  }
   const row=await db.prepare('SELECT version FROM app_state WHERE id=1').first()
   if(row.version!==body.version)return json({error:'Schedule changed. Start a new audit with the latest roster.'},409)
   if(!await verifyManifest(db,body.sources))return json({error:'Source references do not match the regional catalog. Refresh and run again.'},409)
-  const record=JSON.stringify({...body,reviewer:{id:m.id,name:m.name,title:m.title},saved:now})
-  if(enc.encode(record).length>950000)return json({error:'Review is too large. Split the date range.'},413)
+  const reviewer=prior?.reviewer||actor
+  const stamp=draft||updating?{started:prior?.started||now,lastEditor:actor,writeId:body.writeId}:{}
+  const changes=body.changes.map(({reviewer,...entry})=>entry)
+  if(prior){
+   const before=prior.changes.map(({reviewer,...entry})=>entry)
+   if(JSON.stringify(changes.slice(0,before.length))!==JSON.stringify(before))return conflict()
+  }
+  const entry={...body,manager:reviewer.id,reviewer,saved:now,changes:changes.map((x,i)=>prior?.changes[i]||{...x,reviewer:actor})}
+  for(const k of ['draft','draftVersion','workspace','lastEditor','started','writeId'])delete entry[k]
+  Object.assign(entry,stamp)
+  if(draft)Object.assign(entry,{draft:true,draftVersion:body.draftVersion+1,workspace:prior?.workspace||body.workspace})
+  const record=JSON.stringify(entry)
+  if(enc.encode(record).length>(draft?1800000:950000))return json({error:'Review is too large. Split the date range.'},413)
+  if(updating){
+   // Compare and swap the same row. A late draft write can never overwrite a filing.
+   const put=await db.prepare(`UPDATE rt_reviews SET record=?, created=CASE WHEN ?=1 THEN created ELSE ? END
+    WHERE id=? AND json_extract(record,'$.draft')=1 AND json_extract(record,'$.draftVersion')=?
+    AND EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?)
+    AND EXISTS(SELECT 1 FROM rt_auditors WHERE id=? AND retired IS NULL)`).bind(record,draft?1:0,now,body.id,body.draftVersion,body.version,m.id).run()
+   return put.meta.changes?json({saved:now,draft,version:entry.draftVersion}):conflict()
+  }
   const result=await db.prepare('INSERT OR IGNORE INTO rt_reviews(id,created,auditor,scope,start,finish,record) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_state WHERE id=1 AND version=?) AND EXISTS(SELECT 1 FROM rt_auditors WHERE id=? AND retired IS NULL)').bind(body.id,now,m.name+' — '+m.title,body.scope,body.from,body.to,record,body.version,m.id).run()
-  return result.meta.changes?json({saved:now}):json({error:'Audit already recorded or roster changed. Check audit history.'},409)
+  return result.meta.changes?json({saved:now,draft,version:entry.draftVersion}):json({error:'Audit already recorded or roster changed. Check audit history.'},409)
  }
  if(p==='/api/state'&&req.method==='GET'){
   if(!env.ADMIN_PASSWORD||!env.DAY_LEAD_PASSWORD||!env.NIGHT_LEAD_PASSWORD||!env.SESSION_SECRET||env.SESSION_SECRET.length<32)return json({error:'Setup incomplete: configure Worker secrets'},503);
