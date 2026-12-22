@@ -210,17 +210,31 @@ export function mountAudit(host,state,region,verify){
  const root=host.attachShadow({mode:'open'})
  root.innerHTML='<style>'+
  ':host{display:block;color:#193449;font:14px/1.45 system-ui}*{box-sizing:border-box}h2,h3{margin:12px 0 6px}section{background:white;padding:16px;border-radius:10px;border:1px solid #ccd9e2;margin:10px 0}label{display:grid;gap:4px;font-weight:600}input,select,button{background:white;border:1px solid #aebfca;color:inherit;padding:9px;max-width:100%;border-radius:6px;font:inherit}button{background:#095769;color:white;cursor:pointer;font-weight:700}button:disabled{opacity:.55}button.alt{background:#37536c}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}small,p{color:#475d70}small{display:block}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:9px;border-bottom:1px solid #dbe4ea;vertical-align:top}th{background:#16364d;color:white}tr:nth-child(even){background:#f2f6fa}b{font-size:19px;display:block}.k{padding:10px;border-left:4px solid #087f81;background:#f3f8fa;flex:1}em{font-style:normal;font-weight:700}.c0{color:#12633e}.c1{color:#856300}.c2{color:#af4900}.c3,.c4,#err{color:#9b2631}.c4{text-decoration:underline}summary{cursor:pointer}#people label{display:inline-block;margin:6px}input[type=number]{width:78px}#err{font-weight:bold}'+
- '@media print{.ui{display:none!important}:host{font-size:9pt}section{padding:0;border:0}.scroll{overflow:visible}table{font-size:8pt}th{color:#142d42;background:white}td,th{padding:4px;overflow-wrap:break-word}td:nth-child(9){max-width:180px}td:nth-child(n+3):nth-child(-n+8){min-width:50px}tr,.row{break-inside:avoid}h3,h2{break-after:avoid}b{font-size:12pt}}@page{size:landscape;margin:10mm}</style>'+
- '<section class="ui"><h2>Shop Return Audit</h2>Choose one or more Samsara exports in each field. Include the following day for overnight work. Use Eastern time and one region per batch. Files stay in this tab and clear when you leave this section.'+
+ '#paper{display:none}@media print{.ui,#report{display:none!important}#paper{display:block;color:#17334a;font:10.3pt/1.35 Arial,Helvetica,sans-serif;overflow-wrap:anywhere}#paper h1{font-size:23pt;line-height:1.1;margin:0 0 4pt}#paper h3{font-size:13pt;margin:14pt 0 4pt;break-after:avoid}#paper p{color:#17334a;margin:4pt 0 7pt;orphans:3;widows:3}#paper dl{display:grid;grid-template-columns:95pt auto;gap:5pt;margin:15pt 0}#paper dt{font-weight:bold}#paper dd{margin:0}#paper .scroll{overflow:visible}#paper table{font-size:8.6pt;line-height:1.25}#paper th,#paper td{padding:4pt;border:0.5pt solid #bdcbd6}#paper th{background:#e5edf2;color:#17334a}#paper tr,.sign,.entry{break-inside:avoid}#paper .entry{padding:6pt 0;border-top:1px solid #acbdc9;font-size:9pt}#paper .exhibit{break-before:page}#paper small{font-size:9pt;color:#35495a}#paper .sign p{margin-top:14pt}}</style>'+
+ '<section class="ui"><h2>RT Driver Audit</h2>Choose one or more Samsara exports in each field. Include the following day for overnight work. Use Eastern time and one region per batch. Files stay in this tab and clear when you leave this section.'+
  '<div class="row"><label>Hours of Service<input multiple type="file" accept=".csv,.xlsx" id="eld"></label><label>Trip History<input multiple type="file" accept=".csv,.xlsx" id="trip"></label></div>'+
  '<div class="row"><label>Exact shop names, separated by ;<input id="shop" value="'+(region==='swapp'?'Barnesville Yard':'')+'"></label><label>New shift after rest (hours)<input type="number" id="rest" min="1" max="24" value="6"></label><button id="run">Run audit</button><button class="alt" id="clear">Clear files</button></div><p id="err" role="status"></p></section>'+
  '<section id="controls" class="ui" hidden><div class="row"><label>Shift<select id="shift"><option value="">Both shifts</option><option value="D">Day shift</option><option value="N">Night shift</option></select></label><label>Period<select id="period"><option>All dates</option><option>Week</option><option>Month</option><option>Custom</option></select></label><label>Start / date in period<input type="date" id="from"></label><label>Through<input type="date" id="to"></label><label>Driver<select id="driver"></select></label></div>'+
  '<details><summary>Choose a group of drivers</summary><div id="people"></div></details>'+
  '<details><summary>Review levels in minutes • all intervals shown</summary><div class="row">'+['Routine through','Monitor through','Review through','Extended through'].map((l,i)=>'<label>'+l+'<input id="t'+i+'" type="number" min="0" value="'+[20,30,60,120][i]+'"></label>').join('')+' Priority review above the last limit</div></details>'+
- '<div class="row"><label>Print layout<select id="layout"><option>Summary and shifts</option><option>Summary only</option><option>Include event history</option></select></label><button id="print">Print / Save PDF</button></div></section><div id="report"></div>'
+ '<h3>Prepared by</h3><div class="row"><label>Full name (required)<input id="author" required maxlength="100" autocomplete="off"></label><label>Job title (required)<input id="position" required maxlength="130" autocomplete="off"></label></div><p>Enter the name and job title of the person running this audit. Both appear on the statement and signature page.</p><div class="row"><label>Print layout<select id="layout"><option>Summary and shifts</option><option>Summary only</option><option>Include event history</option></select></label><button id="print">Print / Save PDF</button></div></section><div id="report"></div><article id="paper">Use RT Driver Audit to enter your name and job title, then choose Print / Save PDF.</article>'
  const $=id=>root.getElementById(id),v=id=>$(id).value
+ const style=document.createElement('style')
+ const area=region==='swapp'?'SOUTHWEST APPALACHIA':'NORTHEAST PENNSYLVANIA'
+ style.textContent=`@media print{
+ body>header,body>footer,body>nav,#message,.tabs{display:none!important}
+ body,main,#app,#shopAudit{padding:0!important;margin:0!important;max-width:none!important;background:white!important}
+ @page{size:letter portrait;margin:55pt 42pt 46pt;
+ @top-left{content:"TSS / RESOURCE TRANSPORT   |   ${area}";font:bold 10pt Arial;color:#17334a;vertical-align:bottom;border-bottom:1pt solid #17334a;padding-bottom:6pt;margin-bottom:12pt;width:100%}
+ @bottom-left{content:"CONFIDENTIAL  |  RT Driver Audit  |  Internal management use only";font:8pt Arial;color:#17334a;border-top:1px solid #acbdc9;margin-top:12pt}
+ @bottom-right{content:"Page " counter(page) " of " counter(pages);font:8pt Arial;color:#17334a;border-top:1px solid #acbdc9;margin-top:12pt}
+ }}`
+ host.append(style)
+ const prompt=$('paper').textContent
+ function clearPaper(){$('paper').textContent=prompt}
+ root.addEventListener('input',e=>{clearPaper();if(['author','position'].includes(e.target.id))e.target.setCustomValidity('')})
  let batch,files,shop,rest,names
- function reset(){batch=null;$('controls').hidden=true;$('report').innerHTML='';$('err').textContent=''}
+ function reset(){clearPaper();$('author').value=$('position').value='';batch=null;$('controls').hidden=true;$('report').innerHTML='';$('err').textContent=''}
  for(const id of ['eld','trip','shop','rest'])$(id).oninput=reset
  $('clear').onclick=()=>{reset();$('eld').value=$('trip').value='';$('people').innerHTML=$('driver').innerHTML='';names=files=null}
  $('run').onclick=async()=>{
@@ -249,8 +263,26 @@ export function mountAudit(host,state,region,verify){
   if(e.target.id==='to'||e.target.id==='from'&&v('period')==='All dates')$('period').value='Custom'
   paint()
  }
- $('print').onclick=async()=>{try{await verify();if(host.isConnected&&paint())window.print()}catch(e){reset();$('err').textContent=e.message}}
- function paint(){
+ function identified(){
+  for(const id of ['author','position']){
+   const field=$(id)
+   field.setCustomValidity(/\p{L}/u.test(field.value)?'':'Enter your '+(id==='author'?'full name':'job title')+' before printing.')
+   if(!field.reportValidity()){field.focus();return false}
+  }
+  return true
+ }
+ $('print').onclick=async()=>{
+  clearPaper()
+  if(!identified())return
+  try{
+   await verify()
+   if(!host.isConnected||!batch||!identified()||!paint(true))return
+   window.addEventListener('afterprint',clearPaper,{once:true})
+   window.print()
+  }catch(e){clearPaper();$('err').textContent=e.message}
+ }
+ function paint(printing=false){
+  clearPaper()
   $('report').innerHTML='';$('err').textContent=''
   let from=v('from'),to=v('to')
   const mode=v('period'),limits=[0,1,2,3].map(i=>+v('t'+i))
@@ -270,7 +302,7 @@ export function mountAudit(host,state,region,verify){
   const matched=rows.filter(r=>r.after!=null),levels=['Routine','Monitor','Review','Extended','Priority review']
   function level(r){return limits.filter(n=>r.after>n*60).length}
   const drivers=uniq(rows.map(r=>r.name)).sort()
-  let html='<section><strong>RESOURCE TRANSPORT &nbsp; / &nbsp; '+region.toUpperCase()+' &nbsp; / &nbsp; CONFIDENTIAL</strong><h2>Shop Return Audit • '+$('shift').selectedOptions[0].textContent+'</h2>'+from+' through '+to+' • Eastern time • '+esc(shop)+' • '+drivers.length+' driver(s)'+
+  let html='<section><strong>RESOURCE TRANSPORT &nbsp; / &nbsp; '+region.toUpperCase()+' &nbsp; / &nbsp; CONFIDENTIAL</strong><h2>RT Driver Audit • '+$('shift').selectedOptions[0].textContent+'</h2>'+from+' through '+to+' • Eastern time • '+esc(shop)+' • '+drivers.length+' driver(s)'+
   '<div class="row">'+[['Shifts',rows.length],['Full shift time',total(rows,'span')],['Matched returns',matched.length+' / '+rows.length],['Elapsed after return',total(rows,'after')],['On Duty after return',total(rows,'on')],['Mean per match',avg(matched)]].map(([k,n])=>'<div class="k">'+k+'<b>'+n+'</b></div>').join('')+'</div>'+
   '<p>Durations are h:mm:ss. Full shift includes breaks. Only matched final trips contribute to return totals and averages. A dash means unavailable. Time after arrival may include inspections, repairs, paperwork or other work. Records alone cannot establish unworked time, pay or intent.</p>'+
   table('Driver|Shifts|Complete|Shift hours|Matched|Elapsed after|On Duty after|Avg. elapsed|Extended or higher',drivers.map(n=>{
@@ -292,6 +324,48 @@ export function mountAudit(host,state,region,verify){
   if(!selected.length&&!v('shift')&&mode==='All dates'&&batch.unmatched.length)html+='<details class="ui"><summary>Inspect unassigned or unmatched trips</summary>'+table('Driver|Truck|End|Destination|Source',batch.unmatched.map(t=>[display(t.name),esc(t.vehicle),local(t.end),esc(t.loc),esc(t.src)]))+'</details>'
   if(v('layout')==='Include event history')for(const r of rows)html+='<h3>'+display(r.name)+' • '+r.workDay+'</h3>'+table('Start|End|Event|Location / remark|Source',r.evidence.map(t=>[local(t.start),local(t.end),esc(t.status||'Trip '+t.vehicle),esc([t.from,t.loc,t.remark].filter(Boolean).join(' • ')),esc(t.src)]))
   $('report').innerHTML=html+'<small>Imported files • '+esc(files)+'</small></section>'
+  if(printing){
+   const by=esc(clean(v('author')))+', '+esc(clean(v('position')))
+   const scope=$('shift').selectedOptions[0].textContent
+   const sources=uniq(rows.flatMap(r=>r.evidence.map(t=>t.src.replace(/ · row \d+$/,''))))
+   const readable=d=>new Date(d+'T12:00:00Z').toLocaleDateString('en-US',{timeZone:'UTC',dateStyle:'long'})
+   const reportDate=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',dateStyle:'long'}).format(new Date())
+   const summary=v('layout')==='Summary only',events=v('layout')==='Include event history'
+   const ordered=[...rows].sort((a,b)=>a.name.localeCompare(b.name)||a.start-b.start)
+   const stampText=t=>t==null?'—':local(t)
+   let doc='<h1>Confidential Statement of Facts</h1>RT Driver Audit &nbsp; | &nbsp; '+scope+
+    '<dl><dt>'+(drivers.length===1?'Employee':'Group')+'</dt><dd>'+(drivers.length===1?display(drivers[0]):drivers.length+' drivers listed below')+'</dd>'+
+    '<dt>Prepared by</dt><dd>'+by+'</dd><dt>Review period</dt><dd>'+(from===to?readable(from):readable(from)+' through '+readable(to))+' (shift start dates)</dd><dt>Report date</dt><dd>'+reportDate+'</dd><dt>Subject</dt><dd>ELD duty status and final vehicle return to '+esc(shop)+'</dd></dl>'+
+    '<h3>1. Purpose and scope</h3><p>This review compares Samsara Hours of Service records with driver-attributed Trip History entries. It measures elapsed time from the final matched shop arrival to the last transition to Off Duty and identifies periods for management review.</p>'+
+    '<h3>2. Summary of recorded activity</h3><p>The review covered '+rows.length+(rows.length===1?' shift':' shifts')+'. Matched final returns totaled '+matched.length+'. Unreconciled shifts totaled '+(rows.length-matched.length)+'. Complete shifts totaled '+total(rows,'span')+' including breaks. Time after matched returns totaled '+total(matched,'after')+' elapsed and '+total(matched,'on')+' recorded as On Duty. The mean elapsed interval was '+avg(matched)+' per matched shift.</p>'+
+    table('Driver|Shifts|Matched|Full span|Elapsed after|On Duty after|Mean elapsed|Extended or higher',drivers.map(n=>{
+     const a=rows.filter(r=>r.name===n),m=a.filter(r=>r.after!=null)
+     return [display(n),a.length,m.length,total(a,'span'),total(m,'after'),total(m,'on'),avg(m),m.filter(r=>level(r)>=3).length]
+    }))+
+    '<p>All times are Eastern. Durations use hours, minutes and seconds. A dash indicates unavailable data. Incomplete spans are excluded from full hours. Unmatched returns are excluded from return totals and means.</p>'
+   if(!summary){
+    doc+='<h3>3. Chronological duty-status and trip review</h3>'
+    for(const r of ordered){
+     const peers=base.filter(p=>p.name!==r.name&&p.shift===r.shift&&r.assignment&&p.assignment===r.assignment&&p.after!=null)
+     doc+='<div class="entry"><strong>'+display(r.name)+' &nbsp; | &nbsp; '+r.workDay+' &nbsp; | &nbsp; '+(r.shift==='D'?'Day':'Night')+' shift &nbsp; | &nbsp; Unit '+esc(r.vehicles.join(', ')||'unavailable')+'</strong>'+
+      table('On Duty|Final shop return|Off Duty|Full span|Elapsed after|On Duty after',[[stampText(r.start),stampText(r.arrival),stampText(r.end),duration(r.span),duration(r.after),duration(r.on)]])+
+      '<strong>'+(r.after==null?'Return unverified':levels[level(r)])+'</strong>'+esc(r.flags.length?' • '+r.flags.join(' • '):'')+
+      (r.notes.length?'<small>Log remarks — '+esc(r.notes.join(' • '))+'</small>':'')+
+      (r.assignment?'<small>Scheduled pad — '+esc(r.assignment)+' • Other drivers on this shift and pad averaged '+avg(peers)+' across '+peers.length+' matched shifts.</small>':'')+'</div>'
+    }
+   }
+   const n=summary?3:4
+   doc+='<h3>'+n+'. Record reconciliation and sources</h3><p>Shifts are separated by '+rest+' hours of rest. Scheduled shift assignments take precedence. For inferred shifts, starts before 11:00 are classified as day and later starts as night. Check inferred assignments and incomplete records against dispatch.</p>'+
+    '<p>Review levels in minutes • '+levels.map((l,i)=>l+(i===4?' above '+limits[3]:' through '+limits[i])).join(' • ')+'. These levels prioritize review. They do not establish whether the driver performed work, received pay or acted intentionally.</p>'+
+    '<small>Source files for these shifts — '+esc(sources.join(' • '))+'</small>'+(events?'<p>Exhibit A contains the underlying entries for the selected shifts.</p>':'')+
+    '<div class="sign"><h3>'+(n+1)+'. Submission</h3><p>Submitted for Fleet Operations management review. Inspections, maintenance, paperwork and other work may occur after arrival. The records do not establish when the employee left the premises.</p>'+
+    '<p><strong>Prepared by</strong> &nbsp; '+by+'</p><p>Signature ___________________________________ &nbsp; Date __________________</p><p>Received by _________________________________ &nbsp; Date __________________</p></div>'
+   if(events){
+    doc+='<h3 class="exhibit">Exhibit A &nbsp; | &nbsp; Supporting duty and trip records</h3>'
+    for(const r of ordered)doc+='<h3>'+display(r.name)+' • '+r.workDay+'</h3>'+table('Start|End|Event|Location and remarks|Source',r.evidence.map(t=>[local(t.start),local(t.end),esc(t.status||'Trip '+t.vehicle),esc([t.from,t.loc,t.remark].filter(Boolean).join(' • ')),esc(t.src)]))
+   }
+   $('paper').innerHTML=doc
+  }
   return true
  }
 }
