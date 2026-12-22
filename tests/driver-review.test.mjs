@@ -101,3 +101,73 @@ test('driver list pages include older group records and keep identical names sep
  }
  assert.equal(seen.size,107)
 })
+
+test('non-Chad runs persist once as pending drafts, including incomplete schedule decisions',async()=>{
+ const add=async name=>(await (await request({action:'add',name,title:'Supervisor'})).json()).id
+ const manager=await add('Draft Preparer'),chad=await add('Kerns, Chad'),other=await add('Other Reviewer')
+ const person={id:'d1',name:'Test Night'},id=crypto.randomUUID()
+ const exception={...person,reason:'Possible missed shift',attendanceType:'Possible missed shift',date:'2025-01-02',options:['Approved off','Data unavailable']}
+ const run={action:'autosave',id,manager,draftVersion:0,writeId:crypto.randomUUID(),scope:'Night shift',mode:'N',from:'2025-01-01',to:'2025-01-02',
+  coverage:[person],version:2,printSnapshot:'draft-copy',workspace:'computed-evidence',sources:[{file:'Test.csv'}],checks:[],changes:[],exceptions:[exception]}
+ const post=async body=>(await request(body)).status
+ const read=async()=>JSON.parse((await (await request(null,cookie,'?id='+id)).json()).record)
+ const list=async()=> (await (await request(null,cookie,'?search='+id)).json()).history
+ assert.equal((await request(run,'')).status,403)
+ assert.equal(await post({...run,manager:chad}),400)
+ assert.equal(await post({...run,manager:other,version:0}),409)
+ assert.equal(await post({...run,sources:[]}),400)
+ assert.equal((await list()).length,0)
+ const saved=await (await request(run)).json()
+ assert.equal(saved.draft,true)
+ assert.equal(saved.version,1)
+ assert.deepEqual(await (await request(run)).json(),saved)
+ assert.equal((await read()).draft,true)
+ assert.equal((await list()).length,1)
+ assert.equal((await list())[0].draft,1)
+ const entry=(await (await request(null,cookie,'?view=drivers')).json()).audits.find(d=>d.id===id)
+ assert.equal(entry.draft,1)
+ assert.equal(entry.drivers[0].signed,null)
+ assert.equal(entry.drivers[0].pending,1)
+ const edit={action:'revise',manager:chad,revision:0,id,index:0,driverId:'d1',kind:'attendance',value:'Entry reviewed',reason:'Verified'}
+ assert.equal(await post(edit),409)
+ const update={...run,workspace:undefined,draftVersion:1,writeId:crypto.randomUUID()}
+ assert.equal(await post({...update,action:'finalize'}),400)
+ assert.equal(await post({...update,manager:other}),403)
+ assert.equal(await post({...update,scope:'Other scope'}),409)
+ assert.equal(await post({...update,exceptions:[]}),409)
+ const decision={decision:'Approved off',note:'Dispatch confirmation'}
+ const applied={...update,manager:chad,exceptions:[{...exception,...decision}],changes:[{exception:0,...decision}]}
+ assert.equal(await post(applied),200)
+ assert.equal(await post(update),409)
+ const active=await read()
+ assert.equal(active.workspace,run.workspace)
+ assert.equal(active.manager,manager)
+ assert.equal(active.lastEditor.id,chad)
+ assert.equal(active.changes[0].reviewer.id,chad)
+ const file={...applied,action:'finalize',draftVersion:2,writeId:crypto.randomUUID(),printSnapshot:'reviewed-copy'}
+ assert.equal(await post({...file,changes:[]}),409)
+ assert.equal(await post(file),200)
+ assert.equal(await post(file),200)
+ assert.equal(await post({...applied,draftVersion:2,writeId:crypto.randomUUID()}),409)
+ assert.equal((await list()).length,1)
+ assert.equal((await list())[0].draft,null)
+ const report=await read()
+ assert.equal(report.reviewer.id,manager)
+ assert.equal(report.lastEditor.id,chad)
+ assert.equal(report.workspace,undefined)
+ assert.equal(report.printSnapshot,'reviewed-copy')
+ assert.equal(await post(edit),200)
+})
+
+test('a clean individual draft needs Chad review without manufacturing a time-off decision',async()=>{
+ const manager=(await (await request({action:'add',name:'Test Coordinator',title:'Coordinator'})).json()).id
+ const id=crypto.randomUUID()
+ const run={id,manager,scope:'Individual',mode:'one',driver:'d0',coverage:[{id:'d0',name:'Test Day'}],version:2,from:'2025-01-02',to:'2025-01-02',
+  action:'autosave',writeId:crypto.randomUUID(),draftVersion:0,exceptions:[],changes:[],checks:[],printSnapshot:'copy',workspace:'work',sources:[{file:'data.csv'}]}
+ assert.equal((await request(run)).status,200)
+ const entry=(await (await request(null,cookie,'?view=drivers')).json()).audits.find(d=>d.id===id)
+ assert.deepEqual(entry.drivers,[{id:'d0',name:'Test Day',pending:0,required:0,signed:null}])
+ assert.equal(entry.draft,1)
+ const put=()=>request({...run,draftVersion:1,writeId:crypto.randomUUID()})
+ assert.deepEqual((await Promise.all([put(),put()])).map(r=>r.status).sort(),[200,409])
+})
