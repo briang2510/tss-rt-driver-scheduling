@@ -32,6 +32,14 @@ Open **Management → RT Driver Audit** in the correct region. The existing regi
 4. Choose a driver, day shift, night shift or both shifts. Confirm the exact shop name. Expand the saved file list to adjust selections, search or download originals. All saves are selected by default on page load. Exclude superseded versions as needed. Search only changes the visible rows. **Run audit with saved records** includes selected exports near the period plus files still in the upload fields. **Run one-time audit** uses only the upload fields. **Clear setup** leaves saved originals and audit history in place.
 5. Review the schedule and interval evidence. Choose a **Print layout** and select **Report preview**. Page through the draft, then **Close preview**. Preview again after any changes. Use **Finalize and save** to file the report. Only saved reports offer **Print / Save PDF**. Use Letter paper in portrait orientation and turn off browser headers and footers.
 
+### Automatically save a review for Chad Kerns
+
+Both Run buttons save the audit to shared regional history as soon as a valid run completes for any reviewer other than Chad Kerns. Wait for **Draft saved for Chad Kerns**. Use **Retry save** after a connection error. Applied decisions, interval reviews and valid layout or threshold changes update the same draft. Text still being edited is excluded. Chad’s own new runs retain manual filing.
+
+Open **Chad’s review queue** to see drivers waiting for review. The button counts distinct audits, so one group audit counts once. Choose a name, then **Open audit**. A draft can be previewed immediately. Under **Continue review as**, the preparer or Chad can select their name and click **Continue review** without re-uploading exports. The draft keeps the computed shift evidence and source references. Only uploads explicitly saved in the library retain the original files.
+
+**Finalize and save** files the same audit after preview and the required decisions. The original preparer and the person filing the audit are recorded separately. Drafts cannot be printed or signed off. If the schedule changes, the saved draft stays available for review and a fresh run is needed before filing. If another reviewer edits the draft, reopen the latest copy before applying more changes.
+
 ### Find a filed report
 
 Select **Driver history** or expand **Audit history by driver** at the bottom. Filter by name or pending review and select the driver to see their filings. **Back to drivers** returns to the same filters. **Report preview** shows the latest saved version without opening the editor. Shift and group reports still include all drivers in the original filing.
