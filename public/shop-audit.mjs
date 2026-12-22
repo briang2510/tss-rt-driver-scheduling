@@ -1,3 +1,4 @@
+import {reportViewer} from './report-preview.mjs'
 import {mountLibrary} from './source-library.mjs'
 import {driverReviews,isChad} from './audit-review.mjs'
 import {schedule,sorted,fullName,codes,absent,leaveOn,timeOffOn,rotationPlan,today} from './schedule.mjs'
@@ -487,7 +488,7 @@ function originalDecision(a,kind,i){
 }
 function archivePacket(a,original,revisions){
  const stamp='<p><strong>Audit '+esc(a.id)+'</strong> • '+esc(a.scope)+' • '+esc(a.from)+' through '+esc(a.to)+'</p>'+
- '<small>Filed '+esc(eastern(a.saved))+' by '+reviewerText(a.reviewer)+' • Roster version '+esc(a.version)+'</small>'
+ '<small>'+(a.draft?'Draft prepared':'Filed '+esc(eastern(a.saved)))+' by '+reviewerText(a.reviewer)+' • Roster version '+esc(a.version)+'</small>'
  let supplement=''
  if(revisions.length){
   const previous=new Map()
@@ -519,7 +520,7 @@ export function mountAudit(host,state,region,api,verify){
  const root=host.attachShadow({mode:'open'})
  root.innerHTML='<style>'+
  ':host{display:block;color:#193449;font:14px/1.45 system-ui}*{box-sizing:border-box}h2,h3{margin:12px 0 6px}section{background:white;padding:16px;border-radius:10px;border:1px solid #ccd9e2;margin:10px 0}label{display:grid;gap:4px;font-weight:600}input,select,button{background:white;border:1px solid #aebfca;color:inherit;padding:9px;max-width:100%;border-radius:6px;font:inherit}button{background:#095769;color:white;cursor:pointer;font-weight:700}button:disabled{opacity:.55}button.alt{background:#37536c}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}small,p{color:#475d70}small{display:block}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:9px;border-bottom:1px solid #dbe4ea;vertical-align:top}th{background:#16364d;color:white}tr:nth-child(even){background:#f2f6fa}b{font-size:19px;display:block}.k{padding:10px;border-left:4px solid #087f81;background:#f3f8fa;flex:1}em{font-style:normal;font-weight:700}.c0{color:#12633e}.c1{color:#856300}.c2{color:#af4900}.c3,.c4,#err{color:#9b2631}.c4{text-decoration:underline}summary{cursor:pointer}#people label{display:inline-block;margin:6px}input[type=number]{width:78px}#err{font-weight:bold}'+
- '.driverLink{background:transparent;color:#095769;text-decoration:underline;padding:0;border:0;font-weight:bold}.done{color:#17653a}.waiting{color:#8d470b}#driverDetail,#chadBox{border-left:4px solid #095769;padding:12px;background:#f0f6f8}#driverDirectory{border-top:5px solid #095769}#chadItems section{overflow-wrap:anywhere}#reviewerList button{padding:6px 10px}#chadReviewer[hidden]{display:none}select,textarea,label{max-width:100%;min-width:0}#historyPanel{border-top:5px solid #095769}#past{overflow-wrap:anywhere}#past h1{font-size:21px}#past .entry{padding:10px 0;border-bottom:1px solid #bfd0db}#edit{background:#f0f6f8}#edit label{margin:8px 0}#historyMsg{font-weight:bold}#paper thead{display:table-header-group}#paper .sign{break-inside:avoid}#paper td,#paper th{overflow-wrap:anywhere}#paper table{max-width:100%}[hidden]{display:none!important}button[aria-pressed=true]{background:#165939;outline:3px solid #90cfac}button[aria-pressed=false]{background:#52657a}#preview{padding:18px;background:white;border:2px solid #165939}#mismatch details{padding:9px;border-bottom:1px solid #dae3ea}#paper{display:none}@media print{.ui,#report{display:none!important}#paper{display:block;color:#17334a;font:10.3pt/1.35 Arial,Helvetica,sans-serif;overflow-wrap:anywhere}#paper h1{font-size:23pt;line-height:1.1;margin:0 0 4pt}#paper h3{font-size:13pt;margin:14pt 0 4pt;break-after:avoid}#paper p{color:#17334a;margin:4pt 0 7pt;orphans:3;widows:3}#paper dl{display:grid;grid-template-columns:95pt auto;gap:5pt;margin:15pt 0}#paper dt{font-weight:bold}#paper dd{margin:0}#paper .scroll{overflow:visible}#paper table{font-size:8.6pt;line-height:1.25}#paper th,#paper td{padding:4pt;border:0.5pt solid #bdcbd6}#paper th{background:#e5edf2;color:#17334a}#paper tr,.sign,.entry{break-inside:avoid}#paper .entry{padding:6pt 0;border-top:1px solid #acbdc9;font-size:9pt}#paper .exhibit{break-before:page}#paper small{font-size:9pt;color:#35495a}#paper .sign p{margin-top:14pt}}</style>'+
+ '.driverLink{background:transparent;color:#095769;text-decoration:underline;padding:0;border:0;font-weight:bold}.done{color:#17653a}.waiting{color:#8d470b}#driverDetail,#chadBox{border-left:4px solid #095769;padding:12px;background:#f0f6f8}#driverDirectory{border-top:5px solid #095769}#chadItems section{overflow-wrap:anywhere}#reviewerList button{padding:6px 10px}#chadReviewer[hidden]{display:none}select,textarea,label{max-width:100%;min-width:0}#historyPanel{border-top:5px solid #095769}#past{overflow-wrap:anywhere}#past h1{font-size:21px}#past .entry{padding:10px 0;border-bottom:1px solid #bfd0db}#edit{background:#f0f6f8}#edit label{margin:8px 0}#historyMsg{font-weight:bold}[hidden]{display:none!important}button[aria-pressed=true]{background:#165939;outline:3px solid #90cfac}button[aria-pressed=false]{background:#52657a}#preview{padding:12px;background:#eef7f4;border-left:4px solid #165939}#mismatch details{padding:9px;border-bottom:1px solid #dae3ea}#directoryToggle>summary{font-size:17px;font-weight:bold}#directoryToggle>summary small{font-size:13px;font-weight:normal;margin-left:18px}#directoryToggle[open]>summary{border-bottom:1px solid #c9d7de;padding-bottom:10px;margin-bottom:12px}#driverDetail{padding:10px;overflow-wrap:anywhere}#driverDetail .row{align-items:center;justify-content:space-between}#driverDetail .actions{display:flex;gap:6px;flex-wrap:wrap}#driverDetail .actions button{font-size:12px;padding:7px 9px;white-space:nowrap}#driverDetail table{min-width:700px}#driverDetail td{overflow-wrap:normal}#driverDetail h3{margin:0}#driverDetail .scroll{background:white}#driversTable .driverLink{font-size:14px}#directoryMsg{color:#9b2631}#paper{display:none}@media(max-width:720px){#driverDirectory{padding:10px}#driverDirectory table,#driverDirectory tbody,#driverDirectory tr{display:block;min-width:0}#driverDirectory thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}#driverDirectory tr{margin:8px 0;border:1px solid #ced9e4;border-radius:8px;padding:6px}#driverDirectory td{display:block;padding:5px 7px;border:0;overflow-wrap:anywhere}#driverDirectory td:before{content:attr(data-field);font-size:11px;font-weight:bold;color:#475d70;display:block}#driverDetail .actions{padding-top:5px}#driverDetail .actions button{font-size:13px;flex:1}}</style>'+
  ` <div class="ui row"><h2>RT Driver Audit</h2><button id="openHistory">History</button><button id="jumpDrivers" class="alt">Driver history</button></div> <section class="ui" id="historyPanel" hidden>
  <div class="row"><h2>Audit history</h2><button id="back" class="alt">Close history</button></div>
  <p>Regional management records • Open an audit to view the filed report, document a correction or print a copy.</p>
@@ -527,7 +528,7 @@ export function mountAudit(host,state,region,api,verify){
  <div class="row"><label>Saved audits<select id="history"></select></label><button id="recall">Open audit</button></div>
  <p id="historyMsg" role="status"></p>
  <section id="filed" hidden>
- <div class="row"><label>Report version<select id="revision"></select></label><button id="historyPrint">Print / Save PDF</button><button id="correct">Review or correct</button></div>
+ <div class="row"><label>Report version<select id="revision"></select></label><button id="historyPreview">Report preview</button><button class="alt" id="historyPrint">Print / Save PDF</button><button id="correct">Review or correct</button></div>
  <section id="chadBox" hidden>
  <h3>Chad Kerns • driver review</h3>
  <div class="row"><label>Driver in this audit<select id="chadSubject"></select></label><label>Reviewer for sign-off<select id="chadReviewer"></select></label></div>
@@ -563,36 +564,23 @@ export function mountAudit(host,state,region,api,verify){
  '<section id="mismatch" hidden class="ui"></section><section id="controls" class="ui" hidden><input type="hidden" id="shift">'+
  '<details><summary>Review levels in minutes • all intervals shown</summary><div class="row">'+['Routine through','Monitor through','Review through','Extended through'].map((l,i)=>'<label>'+l+'<input id="t'+i+'" type="number" min="0" value="'+[20,30,60,120][i]+'"></label>').join('')+' Priority review above the last limit</div></details>'+
  '<details><summary>Full-shift review settings and locations</summary><p>Flag intervals longer than the limits below, in minutes. Shorter intervals are still shown. The first shop level sets the return limit. A trip gap alone cannot establish whether the vehicle remained parked.</p><div class="row">'+['Before first trip','Between trips','Unclassified or review stop','Outside standard shift'].map((l,i)=>'<label>'+l+'<input id="limit'+i+'" type="number" min="0" value="'+[45,90,30,30][i]+'"></label>').join('')+'</div><p>Enter exact Samsara location names or addresses separated by semicolons. Shop names are already included. Unlisted stops need context.</p><div class="row"><label>Other work locations<input id="sites"></label><label>Locations to review<input id="watch"></label></div></details>'+
- '<input type="hidden" id="author"><input type="hidden" id="position"><h3>4. Review findings below, then preview</h3><p>Finalizing saves the printable report including selected exhibits, evidence references and decision history in the regional management database. Only files explicitly saved to the library are stored there. Keep any one-time exports and signed copies separately.</p><div class="row"><label>Print layout<select id="layout"><option>Summary and shifts</option><option>Summary only</option><option>Include event history</option></select></label><button id="previewBtn">Preview report</button><button id="finalize" hidden>Finalize and save</button><button id="print" hidden>Print / Save PDF</button></div><p id="saved"></p></section><div id="preview" hidden class="ui"></div><div id="report"></div><article id="paper">Use RT Driver Audit to review and finalize the statement before printing.</article>'
+ '<input type="hidden" id="author"><input type="hidden" id="position"><h3>4. Review findings below, then preview</h3><p>Finalizing saves the printable report including selected exhibits, evidence references and decision history in the regional management database. Only files explicitly saved to the library are stored there. Keep any one-time exports and signed copies separately.</p><div class="row"><label>Print layout<select id="layout"><option>Summary and shifts</option><option>Summary only</option><option>Include event history</option></select></label><button id="previewBtn">Report preview</button><button id="finalize" hidden>Finalize and save</button><button id="print" hidden>Print / Save PDF</button></div><p id="saved"></p></section><div id="preview" hidden class="ui"></div><div id="report"></div><article id="paper">Use RT Driver Audit to review and finalize the statement before printing.</article>'
  const bottom=document.createElement('div')
  bottom.innerHTML=` <section class="ui" id="driverDirectory">
- <div class="row"><h2>Audit history by driver</h2><button id="refreshDirectory" class="alt">Refresh history</button></div>
- <p id="directorySummary" role="status">Loading audit history…</p>
+ <details id="directoryToggle"><summary>Audit history by driver<small id="directorySummary" role="status">Loading audit history…</small></summary>
+ <div id="directoryList">
+ <div class="row"><button id="refreshDirectory" class="alt">Refresh history</button></div>
  <div class="row"><label>Find an audited driver<input type="search" id="findHistory" placeholder="First or last name"></label><label><input id="pendingOnly" type="checkbox"> Only drivers awaiting Chad’s review</label></div>
  <p>Choose a driver to see individual, shift and group filings. The latest status refers to the most recent filing date. Older pending reviews remain listed.</p>
- <div id="driverDetail" hidden></div><div id="driversTable"></div>
+ <div id="driversTable"></div></div><div id="driverDetail" hidden></div><p id="directoryMsg" role="status"></p></details>
  </section>
 `
  root.append(bottom)
  const $=id=>root.getElementById(id),v=id=>$(id).value
- const style=document.createElement('style')
  const area=region==='swapp'?'SOUTHWEST APPALACHIA':'NORTHEAST PENNSYLVANIA'
- style.textContent=`@media print{
- body>header,body>footer,body>nav,#message,.tabs{display:none!important}
- body,main,#app,#shopAudit{padding:0!important;margin:0!important;max-width:none!important;background:white!important}
- @page{size:letter portrait;margin:55pt 42pt 46pt;
- @top-left{content:"TSS / RESOURCE TRANSPORT   |   ${area}";font:bold 10pt Arial;color:#17334a;vertical-align:bottom;border-bottom:1pt solid #17334a;padding-bottom:6pt;margin-bottom:12pt;width:100%}
- @bottom-left{content:"CONFIDENTIAL  |  RT Driver Audit  |  Internal management use only";font:8pt Arial;color:#17334a;border-top:1px solid #acbdc9;margin-top:12pt}
- @bottom-right{content:"Page " counter(page) " of " counter(pages);font:8pt Arial;color:#17334a;border-top:1px solid #acbdc9;margin-top:12pt}
- }}`
- host.append(style)
+ const viewer=reportViewer(root,host,area)
  const prompt=$('paper').textContent
- const basePrint=style.textContent
- function printVersion(id,rev,archived=false){
-  const mark=String(id).replace(/[^a-z0-9-]/gi,'').slice(0,12)
-  style.textContent=basePrint.replace('Internal management use only','ID '+mark+'  |  Rev '+Number(rev)+(archived?'  |  Historical copy':''))
- }
- function clearPaper(){$('paper').textContent=prompt;style.textContent=basePrint}
+ function clearPaper(){$('paper').textContent=prompt;viewer.clear()}
  root.addEventListener('input',e=>{clearPaper();if(['author','position'].includes(e.target.id))e.target.setCustomValidity('')})
  const reviews=new Map(),drafts=new Map()
  function pending(){
@@ -662,17 +650,24 @@ export function mountAudit(host,state,region,api,verify){
   const search=key(v('findHistory')).replaceAll(',','').split(' ').filter(Boolean)
   const list=[...indexByDriver.values()].sort((a,b)=>a.name.localeCompare(b.name))
   const pending=list.reduce((n,d)=>n+d.audits.reduce((a,h)=>a+h.pending,0),0)
-  $('directorySummary').textContent=list.length+' drivers audited • '+pending+(pending===1?' attendance entry':' attendance entries')+' awaiting Chad Kerns across all filings'
+  $('directorySummary').textContent=list.length+(list.length===1?' driver':' drivers')+' audited • '+pending+(pending===1?' attendance entry':' attendance entries')+' awaiting Chad Kerns across all filings'
   const results=list.filter(d=>search.every(word=>key(d.name).includes(word))&&(!$('pendingOnly').checked||d.audits.some(h=>!h.signed)))
   $('driversTable').innerHTML=results.length?table('Driver|Audits|Last audit filed (Eastern)|Last period|Chad Kerns • latest audit|All pending items',results.map(d=>{
    const h=d.audits[0],waiting=d.audits.filter(x=>!x.signed).length,entries=d.audits.reduce((n,x)=>n+x.pending,0)
    return ['<button class="driverLink" data-driver-key="'+esc(d.id)+'">'+display(d.name)+'</button><small>Roster ID '+esc(d.id)+'</small>',d.audits.length,esc(eastern(h.created)),esc(h.start+' to '+h.finish),reviewBadge(h),waiting+(waiting===1?' audit':' audits')+' • '+entries+(entries===1?' entry':' entries')]
   })):'<p>'+(list.length?'No matching drivers.':'Drivers will appear here after an audit is filed.')+'</p>'
   const selected=indexByDriver.get(currentDriver)
+  $('directoryList').hidden=!!selected
   $('driverDetail').hidden=!selected
-  if(selected)$('driverDetail').innerHTML='<h3>'+display(selected.name)+' • all audits</h3>'+table('Filed (Eastern)|Review dates|Scope|Prepared by|Attendance checks|Chad Kerns|Report',selected.audits.map((h,i)=>[
-   esc(eastern(h.created)),esc(h.start+' to '+h.finish),esc(h.scope),esc(h.auditor),h.required?(h.required-h.pending)+' of '+h.required+' reviewed':'None flagged',reviewBadge(h),'<button data-audit-key="'+i+'">Open audit</button>'
+  $('directoryMsg').textContent=''
+  if(!selected)$('driverDetail').replaceChildren()
+  if(selected)$('driverDetail').innerHTML='<div class="row"><h3 tabindex="-1" id="driverTitle">'+display(selected.name)+' • all audits</h3><button class="alt" id="backToDrivers">Back to drivers</button></div><p>Group and shift reports include all drivers in that filing.</p>'+table('Filed (Eastern)|Review dates|Scope|Prepared by|Attendance checks|Chad Kerns|Report',selected.audits.map((h,i)=>[
+   esc(eastern(h.created)),esc(h.start+' to '+h.finish),esc(h.scope),esc(h.auditor),h.required?(h.required-h.pending)+' of '+h.required+' reviewed':'None flagged',reviewBadge(h),'<div class="actions"><button data-audit-key="'+i+'">Open audit</button><button class="alt" data-preview-key="'+i+'">Report preview</button></div>'
   ]))
+  for(const t of $('driverDirectory').querySelectorAll('table')){
+   const labels=Array.from(t.tHead.rows[0].cells,x=>x.textContent)
+   for(const tr of t.tBodies[0].rows)for(const c of tr.cells)c.dataset.field=labels[c.cellIndex]
+  }
  }
  async function refreshDirectory(){
   const token=++directoryRun
@@ -698,23 +693,39 @@ export function mountAudit(host,state,region,api,verify){
  $('driversTable').onclick=e=>{
   const id=e.target.dataset.driverKey
   if(!indexByDriver.has(id))return
-  currentDriver=id;renderDirectory();$('driverDetail').scrollIntoView({block:'nearest'})
+  currentDriver=id;renderDirectory();$('driverTitle').focus({preventScroll:true});$('driverDirectory').scrollIntoView({block:'start'})
  }
  $('driverDetail').onclick=e=>{
-  const row=indexByDriver.get(currentDriver)?.audits[e.target.dataset.auditKey]
+  const target=e.target
+  if(target.id==='backToDrivers'){
+   const id=currentDriver;currentDriver='';renderDirectory()
+   const button=[...$('driversTable').querySelectorAll('[data-driver-key]')].find(b=>b.dataset.driverKey===id)
+   ;(button||$('findHistory')).focus()
+   return
+  }
+  if(target.dataset.previewKey!=null){
+   const row=indexByDriver.get(currentDriver)?.audits[target.dataset.previewKey]
+   if(!row||archiveBusy)return
+   archiveBusy=true;target.disabled=true;$('directoryMsg').textContent='Loading report…'
+   savedPacket(row.id).then(()=>{$('directoryMsg').textContent=''}).catch(err=>{$('directoryMsg').textContent=err.message}).finally(()=>{target.disabled=false;archiveBusy=false})
+   return
+  }
+  const row=indexByDriver.get(currentDriver)?.audits[target.dataset.auditKey]
   if(!row)return
   historyTask(async()=>{
+   returnDriver=currentDriver
+   $('back').textContent='Back to driver history'
    $('historyPanel').hidden=false;offset=0;$('query').value=row.id
    $('historyPanel').scrollIntoView({block:'start'})
    await historyList()
    $('history').value=row.id
-   await openSaved(currentDriver)
+   await openSaved(returnDriver)
   })()
  }
  $('refreshDirectory').onclick=refreshDirectory
  $('findHistory').oninput=()=>{currentDriver='';renderDirectory()}
  $('pendingOnly').onchange=()=>{currentDriver='';renderDirectory()}
- $('jumpDrivers').onclick=()=>{$('driverDirectory').scrollIntoView({block:'start'});refreshDirectory()}
+ $('jumpDrivers').onclick=()=>{$('directoryToggle').open=true;$('driverDirectory').scrollIntoView({block:'start'});refreshDirectory()}
  refreshDirectory()
  function historyTask(fn){
   return async()=>{
@@ -736,12 +747,21 @@ export function mountAudit(host,state,region,api,verify){
   $('prevPage').disabled=!offset;$('nextPage').disabled=rowsSaved.length<100
   notice(rowsSaved.length?'Showing '+(offset+1)+'–'+(offset+rowsSaved.length)+' starting with the newest audit.':'No matching audits on this page.')
  }
+ let returnDriver=''
  $('openHistory').onclick=historyTask(async()=>{
+  returnDriver='';$('back').textContent='Close history'
   $('historyPanel').hidden=false;offset=0;$('query').value=''
   $('historyPanel').scrollIntoView({block:'start'})
   await historyList()
  })
- $('back').onclick=()=>{resetArchive();$('historyPanel').hidden=true;$('openHistory').focus()}
+ $('back').onclick=()=>{
+  resetArchive();$('historyPanel').hidden=true
+  if(returnDriver){
+   currentDriver=returnDriver;returnDriver='';$('directoryToggle').open=true;renderDirectory()
+   ;($('driverTitle')||$('findHistory')).focus()
+   $('driverDirectory').scrollIntoView({block:'start'})
+  }else $('openHistory').focus()
+ }
  $('search').onclick=historyTask(async()=>{offset=0;await historyList()})
  $('query').onkeydown=e=>{if(e.key==='Enter')$('search').click()}
  $('prevPage').onclick=historyTask(async()=>{offset=Math.max(0,offset-100);await historyList()})
@@ -850,16 +870,30 @@ export function mountAudit(host,state,region,api,verify){
   updateRevisionLabel(change);refreshDirectory()
   notice('Revision '+change.revision+' saved. The previous versions remain available.')
  })
- $('historyPrint').onclick=historyTask(async()=>{
-  if(!$('edit').hidden)fail('Save or cancel the pending change before printing.')
-  const h=await api('driver-audit?id='+encodeURIComponent(opened.audit.id))
-  if(h.revisions.length!==opened.revisions.length)fail('A newer revision exists. Open the audit again before printing.')
-  if(!host.isConnected)return
-  printVersion(opened.audit.id,v('revision'),+v('revision')<opened.revisions.length)
-  $('paper').innerHTML=$('past').innerHTML
-  window.addEventListener('afterprint',clearPaper,{once:true})
-  window.print()
- })
+ async function savedPacket(id,expected=null,version=null,send=false){
+  const load=()=>api('driver-audit?id='+encodeURIComponent(id))
+  const h=await load(),latest=h.revisions.length
+  const changed='A newer revision exists. Reopen the audit from History before printing.'
+  if(expected!==null&&latest!==expected)fail(changed)
+  const n=version??latest
+  if(!Number.isInteger(n)||n<0||n>latest)fail('Select an available revision.')
+  const a=JSON.parse(h.record)
+  const original=a.printSnapshot?await restore(a.printSnapshot):legacyReport(a)
+  const archived=n<latest
+  const marker=archived?'<p><strong>HISTORICAL COPY • Revision '+n+' of '+latest+'. A later version exists.</strong></p>':''
+  const html=marker+archivePacket(a,original,h.revisions.slice(0,n))
+  viewer.open({id,html,revision:n,archived,label:a.scope+' • '+(archived?'Historical copy':'Filed')+' • Rev '+n,
+   check:async()=>{if((await load()).revisions.length!==latest)fail(changed)}
+  },send)
+ }
+ function viewHistory(send){
+  return historyTask(async()=>{
+   if(!$('edit').hidden)fail('Save or cancel the pending change before viewing this report.')
+   await savedPacket(opened.audit.id,opened.revisions.length,+v('revision'),send)
+  })
+ }
+ $('historyPreview').onclick=viewHistory(false)
+ $('historyPrint').onclick=viewHistory(true)
  $('add').onclick=async()=>{
   try{const {id}=await call({action:'add',name:clean(v('addName')),title:clean(v('addTitle'))})
    await loadRoster(id);$('addName').value=$('addTitle').value='';$('err').textContent='Reviewer added.'
@@ -976,7 +1010,7 @@ export function mountAudit(host,state,region,api,verify){
   if(finalized)return
   $('preview').hidden=true;$('preview').innerHTML='';$('finalize').hidden=true;clearPaper()
  }
- root.addEventListener('input',e=>{if(!$('historyPanel').contains(e.target)&&!$('driverDirectory').contains(e.target))invalidate()})
+ root.addEventListener('input',e=>{if(!$('historyPanel').contains(e.target)&&!$('driverDirectory').contains(e.target)&&!$('reportDialog').contains(e.target))invalidate()})
  function ready(){
   if(pending())return false
   const i=comparison.exceptions.findIndex((x,i)=>!decisions[i])
@@ -987,10 +1021,21 @@ export function mountAudit(host,state,region,api,verify){
   }
   return true
  }
- $('previewBtn').onclick=()=>{
-  if(pending()||!paint(true))return
-  $('preview').innerHTML='<h3>Draft for management review</h3>'+$('paper').innerHTML
-  clearPaper();$('preview').hidden=false;$('finalize').hidden=false;$('preview').scrollIntoView({block:'nearest'})
+ $('previewBtn').onclick=async()=>{
+  if(busy||pending())return
+  if(finalized){try{await savedPacket(params.id,0)}catch(e){error(e)}return}
+  busy=true;$('controls').inert=true;$('clear').disabled=true
+  try{
+   await verify()
+   if(!paint(true))return
+   const draft={...params,...record,draft:true,sources:manifest,reviewer:{name:v('author'),title:v('position')},
+    exceptions:comparison.exceptions.map((x,i)=>({...x,...decisions[i]}))}
+   const html=archivePacket(draft,$('paper').innerHTML,[])
+   clearPaper()
+   viewer.open({id:params.id,html,draft:true,label:'Draft • '+params.scope+' • '+v('layout')})
+   $('preview').textContent='Draft previewed. Apply any changes and preview again before finalizing.'
+   $('preview').hidden=false;$('finalize').hidden=false
+  }catch(e){invalidate();error(e)}finally{busy=false;$('controls').inert=false;$('clear').disabled=false}
  }
  $('finalize').onclick=async()=>{
   if(busy||finalized||!ready()||$('preview').hidden)return
@@ -1006,24 +1051,15 @@ export function mountAudit(host,state,region,api,verify){
    for(const x of $('controls').querySelectorAll('input,select,button'))x.disabled=true
    $('finalize').hidden=true;$('print').hidden=false;$('print').disabled=false
    $('saved').textContent='Filed '+saved+' • '+params.id+' • Awaiting Chad Kerns. Open Driver history for review.'
-   $('preview').innerHTML=$('preview').innerHTML.replace('Draft for management review','Filed • pending Chad Kerns review')
+   $('previewBtn').disabled=false
+   $('preview').textContent='Filed. Use Report preview to see the saved copy before printing.'
    loadRoster(params.manager).catch(error);refreshDirectory()
   }catch(e){error(e)}
   finally{busy=false;$('controls').inert=false;$('clear').disabled=false;if(!finalized)$('report').inert=$('mismatch').inert=false}
  }
  $('print').onclick=async()=>{
-  if(!finalized)return
-  try{
-   await verify(true)
-   if(!host.isConnected||!batch)return
-   const existing=await api('driver-audit?id='+encodeURIComponent(params.id))
-   if(existing.revisions.length)fail('This report was revised. Use History to print the latest version.')
-   const a=JSON.parse(existing.record)
-   printVersion(a.id,0)
-   $('paper').innerHTML=archivePacket(a,await restore(a.printSnapshot),[])
-   window.addEventListener('afterprint',clearPaper,{once:true})
-   window.print()
-  }catch(e){clearPaper();error(e)}
+  if(!finalized||busy)return
+  try{await savedPacket(params.id,0,0,true)}catch(e){clearPaper();error(e)}
  }
 
  function paint(printing=false){
