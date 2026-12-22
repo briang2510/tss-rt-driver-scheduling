@@ -124,3 +124,21 @@ test('off-only coverage with an empty trip export still includes expected roster
  assert.equal(r.exceptions.length,2)
  assert.equal(r.out.length,0)
 })
+
+test('call-offs and no-shows use active attendance records even with time-off conflicts',()=>{
+ for(const reason of ['Called off','No call / no show']){
+  const state={absences:{'a|2026-11-11':{active:true,reason,note:'confidential'}}}
+  const r=compare({...d,leavePeriods:[{kind:'timeoff',from:'2026-11-11'}]},args,state)
+  assert.equal(r.exceptions[0].attendanceType,reason)
+  assert.match(r.exceptions[0].source,/Approved time off/)
+  assert.doesNotMatch(JSON.stringify(r),/confidential/)
+  state.absences['a|2026-11-11'].active=false
+  assert.equal(compare(d,args,state).exceptions[0].attendanceType,'Incomplete records')
+ }
+})
+test('ELD off-duty coverage is a possible missed day, never a recorded call-off',()=>{
+ const a=Date.parse('2026-11-11T22:00:00Z')/1000
+ const result=reconcile({drivers:[d]},[{name:'alex example',start:a,end:a+43200,status:'OFF DUTY',src:'source'}],[],[],{...args,from:'2026-11-11'})
+ assert.equal(result.exceptions[0].attendanceType,'Possible missed shift')
+ assert.equal(result.exceptions[0].decision,undefined)
+})
