@@ -91,3 +91,36 @@ test('unassigned use during a gap excludes the truck from matched review seconds
  assert.equal(x.after,null)
  assert.equal(inspectShift(x).review,null)
 })
+
+import {reconcile} from '../public/shop-audit.mjs'
+const d={id:'a',first:'Alex',last:'Example',shift:'N',anchor:'2026-11-10',start:'2026-10-01',rotation:'6/1',reset:0,truck:'100'}
+const args={mode:'one',driver:'a',from:'2026-11-01',to:'2026-11-11'}
+const compare=(driver=d,opts=args,state={})=>reconcile({drivers:[driver],overrides:{},...state},logs,trips,[run()],opts)
+test('anchor, shift filter and missing day never auto-classify an absence',()=>{
+ const r=compare()
+ assert.equal(r.coverage[0].days,2)
+ assert.equal(r.coverage[0].first,d.anchor)
+ assert.equal(r.exceptions.length,1)
+ assert.equal(r.exceptions[0].date,'2026-11-11')
+ assert.equal(r.exceptions[0].decision,undefined)
+ assert.ok(r.exceptions[0].options.includes('Unapproved off'))
+ assert.equal(compare(d,{...args,mode:'D'}).names.length,0)
+})
+test('approved time off, leave, effective reset, termination and holiday suppress absent-day prompts',()=>{
+ for(const kind of ['timeoff','leave'])assert.equal(compare({...d,leavePeriods:[{kind,from:'2026-11-11'}]}).exceptions.length,0)
+ assert.equal(compare({...d,terminated:'2026-11-11'}).exceptions.length,0)
+ assert.equal(compare({...d,rotationHistory:[{from:'2026-11-11',reset:3}]}).exceptions.length,0)
+ assert.equal(compare(d,args,{overrides:{'a|2026-11-11':{code:'H'}}}).exceptions.length,0)
+})
+test('activity on leave requires reconciliation without disclosing leave reasons',()=>{
+ const r=compare({...d,leavePeriods:[{kind:'leave',from:'2026-11-10',reason:'private'}]})
+ assert.equal(r.exceptions.length,1)
+ assert.ok(!r.exceptions[0].options.includes('Unapproved off'))
+ assert.ok(!JSON.stringify(r).includes('private'))
+})
+test('off-only coverage with an empty trip export still includes expected roster days',async()=>{
+ const empty=await file('Driver,Asset,Start Time,End time,End Location\n','trip')
+ const r=reconcile({drivers:[d]},[],empty,[],args)
+ assert.equal(r.exceptions.length,2)
+ assert.equal(r.out.length,0)
+})
