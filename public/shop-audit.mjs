@@ -1,4 +1,5 @@
-import {schedule,sorted,fullName,codes,absent,rotationPlan,today} from './schedule.mjs'
+import {driverReviews,isChad} from './audit-review.mjs'
+import {schedule,sorted,fullName,codes,absent,leaveOn,timeOffOn,rotationPlan,today} from './schedule.mjs'
 const clean=x=>String(x??'').trim().replace(/\s+/g,' '), key=x=>clean(x).toLowerCase(),
   person=x=>key(x).replace(/^([^,]+), (.+)$/,'$2 $1'), truck=x=>key(x).replace(/^vehicle[- ]/,''),
   uniq=a=>[...new Set(a)], sum=a=>a.reduce((n,v)=>n+v,0), pad=n=>String(n).padStart(2,'0'),
@@ -310,12 +311,15 @@ export function reconcile(state,logs,trips,out,{mode,driver,from,to}){
   for(let day=earliest;d.anchor&&day<=to&&(!d.terminated||day<d.terminated);day=plusDay(day)){
    const plan=schedule(d,day,state.overrides)
    if(plan.code==='X')continue
-   const shift=['D','N'].includes(plan.code)?plan.code:d.shift
+   const shift=[plan.code,plan.underlyingCode].find(c=>['D','N'].includes(c))||d.shift
    if(pair&&shift!==mode)continue
    const anchor=rotationPlan(d,day).anchor
    if(day<anchor)continue
    firstChecked||=day;days++;names.add(name)
    const work=['D','N','T','A'].includes(plan.code),absence=absent(state,d.id,day)||plan.code==='A'
+   const reported=state.absences?.[d.id+'|'+day]
+   const authorized=leaveOn(d,day)?'Approved leave':timeOffOn(d,day)||plan.code==='P'?'Approved time off':''
+   const reportedType=reported?.active&&['Called off','No call / no show','Excused absence','Unexcused absence'].includes(reported.reason)?reported.reason:'Reported absence'
    const scheduled=shift==='N'?'17:00':'05:00',start=stamp(day+' '+scheduled),end=stamp((shift==='N'?plusDay(day):day)+(shift==='N'?' 05:00':' 17:00'))
    const rows=data.out.filter(r=>r.workDay===day)
    const events=data.logs.filter(x=>x.start<end&&x.end>start),moves=data.trips.filter(t=>t.start<end&&t.end>start)
@@ -339,8 +343,24 @@ export function reconcile(state,logs,trips,out,{mode,driver,from,to}){
     reason='Check incomplete, multiple or shifted duty records'
     options=['Verified work','Schedule correction','Data unavailable']
    }
-   if(reason)exceptions.push({name,id:d.id,date:day,anchor,shift,code:plan.code,reason,options,
-    source:uniq([...events,...moves,...rows.flatMap(r=>r.evidence)].map(e=>e.src)).join(' • ')||'No events in the selected exports'})
+   if(reason){
+    let attendanceType=''
+    const sources=['Roster • '+(codes[plan.code]||plan.code)]
+    if(authorized)sources.push(authorized+' on time-off roster')
+    if(absence){
+     attendanceType=reportedType
+     sources.push((reported?.active?'Attendance record':'Schedule override')+' • '+reportedType+(reported?.active&&reported.at?' • '+eastern(reported.at):''))
+     reason=reportedType+(authorized?' • '+authorized+' also recorded':'')+' • '+reason
+    }else if(work&&!hasActivity&&!authorized){
+     attendanceType=full?'Possible missed shift':'Incomplete records'
+     reason=attendanceType+' • '+reason
+    }
+    if(!attendanceType&&work&&!rows.length&&!authorized)attendanceType='Unmatched activity'
+    if(duplicate)options=['Schedule correction','Data unavailable']
+    const evidence=uniq([...events,...moves,...rows.flatMap(r=>r.evidence)].map(e=>e.src))
+    exceptions.push({name,id:d.id,date:day,anchor,shift,code:plan.code,reason,options,attendanceType,
+     source:[...sources,evidence.join(' • ')||'No matching export events'].join(' • ')})
+   }
   }
   if(days)coverage.push({name,id:d.id,first:firstChecked,days,expected,recorded,anchor:d.anchor})
  }
@@ -389,7 +409,12 @@ function legacyReport(a){
  '<h3>3. Interval findings at filing</h3>'+(a.checks.length?table('Driver|Check|Start and end (Eastern)|Status and note',a.checks.map(x=>[esc(x.name),esc(x.kind),local(x.start)+' – '+local(x.end),esc((x.review?.status||'Pending')+' • '+(x.review?.note||''))])):'<p>No interval findings recorded.</p>')+
  '<p>Screened time does not establish whether work occurred, wages were paid or an entry was intentional.</p>'
 }
-function itemName(a,kind,i){
+function reviewBadge(d){
+ return d.signed?'<strong class="done">Reviewed</strong><small>'+esc(eastern(d.signed))+'</small>':'<strong class="waiting">Pending</strong>'+(d.pending?'<small>'+d.pending+(d.pending===1?' attendance entry':' attendance entries')+'</small>':'')
+}
+function itemName(a,kind,i,driverId){
+ if(kind==='signoff')return 'Driver audit reviewed • '+clean(driverReviews(a).find(d=>d.id===driverId)?.name||driverId).replace(/\b[a-z]/g,v=>v.toUpperCase())
+ if(kind==='attendance')return 'Attendance review • '+itemName(a,'schedule',i)
  if(kind==='note')return 'Report correction'
  if(kind==='review')return 'Management review'
  if(kind==='schedule'){const e=a.exceptions[i];return e.date+' • '+clean(e.name).replace(/\b[a-z]/g,v=>v.toUpperCase())+' • '+e.reason}
@@ -407,10 +432,10 @@ function archivePacket(a,original,revisions){
  if(revisions.length){
   const previous=new Map()
   const timeline=revisions.map(r=>{
-   const id=r.kind+':'+r.index
+   const id=r.kind+':'+r.index+(r.kind==='signoff'?':'+r.driverId:'')
    const prior=previous.get(id)??originalDecision(a,r.kind,r.index)
    previous.set(id,r.value)
-   return '<div class="entry"><strong>Revision '+esc(r.revision)+' • '+esc(itemName(a,r.kind,r.index))+'</strong><small>'+esc(eastern(r.saved))+' • '+reviewerText(r.reviewer)+'</small>'+
+   return '<div class="entry"><strong>Revision '+esc(r.revision)+' • '+esc(itemName(a,r.kind,r.index,r.driverId))+'</strong><small>'+esc(eastern(r.saved))+' • '+reviewerText(r.reviewer)+'</small>'+
     (prior?'<p>Previous entry — '+esc(prior)+'</p>':'')+'<p><strong>Recorded entry</strong> — '+esc(r.value)+'</p><p>Reason and evidence — '+esc(r.reason)+'</p></div>'
   })
   const current=a.checks.map((x,i)=>({...x,status:previous.get('interval:'+i)||x.review?.status||'Pending'}))
@@ -424,7 +449,9 @@ function archivePacket(a,original,revisions){
    '<p>Corrections document management decisions. Changes to source entries or time calculations require a new audit with corrected exports. Reviewer names are selected under the regional management login.</p>'+
    timeline.reverse().join('')+'<div class="sign"><p>Reviewed by ______________________________ Date _________________</p></div><div class="exhibit"><strong>ORIGINAL RECORD • AS FILED</strong></div>'
  }
- return supplement+stamp+original+'<h3>Source verification</h3><p>Match these SHA-256 fingerprints to the retained exports. The manifest covers the upload batch. Keep the original files and signed copy separately.</p>'+
+ const people=driverReviews(a,revisions)
+ const status=people.length?'<h3>Chad Kerns • review status</h3>'+table('Driver|Attendance entries reviewed|Driver audit',people.map(d=>[display(d.name),d.required.length?(d.required.length-d.pending)+' of '+d.required.length:'None required',d.signed?'Reviewed • '+esc(eastern(d.signed.saved)):'Pending']))+'<small>Review means the item was examined. It does not establish misconduct or approve a payroll adjustment. Attribution uses the selected management roster name.</small>':''
+ return status+supplement+stamp+original+'<h3>Source verification</h3><p>Match these SHA-256 fingerprints to the retained exports. The manifest covers the upload batch. Keep the original files and signed copy separately.</p>'+
  a.sources.map((s,i)=>'<div class="entry">File '+(i+1)+' • '+esc(s.bytes??'Unknown')+' bytes<small>'+esc(s.sha256||'Fingerprint unavailable')+'</small></div>').join('')
 }
 
@@ -432,8 +459,8 @@ export function mountAudit(host,state,region,api,verify){
  const root=host.attachShadow({mode:'open'})
  root.innerHTML='<style>'+
  ':host{display:block;color:#193449;font:14px/1.45 system-ui}*{box-sizing:border-box}h2,h3{margin:12px 0 6px}section{background:white;padding:16px;border-radius:10px;border:1px solid #ccd9e2;margin:10px 0}label{display:grid;gap:4px;font-weight:600}input,select,button{background:white;border:1px solid #aebfca;color:inherit;padding:9px;max-width:100%;border-radius:6px;font:inherit}button{background:#095769;color:white;cursor:pointer;font-weight:700}button:disabled{opacity:.55}button.alt{background:#37536c}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}small,p{color:#475d70}small{display:block}.scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}td,th{text-align:left;padding:9px;border-bottom:1px solid #dbe4ea;vertical-align:top}th{background:#16364d;color:white}tr:nth-child(even){background:#f2f6fa}b{font-size:19px;display:block}.k{padding:10px;border-left:4px solid #087f81;background:#f3f8fa;flex:1}em{font-style:normal;font-weight:700}.c0{color:#12633e}.c1{color:#856300}.c2{color:#af4900}.c3,.c4,#err{color:#9b2631}.c4{text-decoration:underline}summary{cursor:pointer}#people label{display:inline-block;margin:6px}input[type=number]{width:78px}#err{font-weight:bold}'+
- 'select,textarea,label{max-width:100%;min-width:0}#historyPanel{border-top:5px solid #095769}#past{overflow-wrap:anywhere}#past h1{font-size:21px}#past .entry{padding:10px 0;border-bottom:1px solid #bfd0db}#edit{background:#f0f6f8}#edit label{margin:8px 0}#historyMsg{font-weight:bold}#paper thead{display:table-header-group}#paper .sign{break-inside:avoid}#paper td,#paper th{overflow-wrap:anywhere}#paper table{max-width:100%}[hidden]{display:none!important}button[aria-pressed=true]{background:#165939;outline:3px solid #90cfac}button[aria-pressed=false]{background:#52657a}#preview{padding:18px;background:white;border:2px solid #165939}#mismatch details{padding:9px;border-bottom:1px solid #dae3ea}#paper{display:none}@media print{.ui,#report{display:none!important}#paper{display:block;color:#17334a;font:10.3pt/1.35 Arial,Helvetica,sans-serif;overflow-wrap:anywhere}#paper h1{font-size:23pt;line-height:1.1;margin:0 0 4pt}#paper h3{font-size:13pt;margin:14pt 0 4pt;break-after:avoid}#paper p{color:#17334a;margin:4pt 0 7pt;orphans:3;widows:3}#paper dl{display:grid;grid-template-columns:95pt auto;gap:5pt;margin:15pt 0}#paper dt{font-weight:bold}#paper dd{margin:0}#paper .scroll{overflow:visible}#paper table{font-size:8.6pt;line-height:1.25}#paper th,#paper td{padding:4pt;border:0.5pt solid #bdcbd6}#paper th{background:#e5edf2;color:#17334a}#paper tr,.sign,.entry{break-inside:avoid}#paper .entry{padding:6pt 0;border-top:1px solid #acbdc9;font-size:9pt}#paper .exhibit{break-before:page}#paper small{font-size:9pt;color:#35495a}#paper .sign p{margin-top:14pt}}</style>'+
- ` <div class="ui row"><h2>RT Driver Audit</h2><button id="openHistory">History</button></div> <section class="ui" id="historyPanel" hidden>
+ '.driverLink{background:transparent;color:#095769;text-decoration:underline;padding:0;border:0;font-weight:bold}.done{color:#17653a}.waiting{color:#8d470b}#driverDetail,#chadBox{border-left:4px solid #095769;padding:12px;background:#f0f6f8}#driverDirectory{border-top:5px solid #095769}#chadItems section{overflow-wrap:anywhere}#reviewerList button{padding:6px 10px}#chadReviewer[hidden]{display:none}select,textarea,label{max-width:100%;min-width:0}#historyPanel{border-top:5px solid #095769}#past{overflow-wrap:anywhere}#past h1{font-size:21px}#past .entry{padding:10px 0;border-bottom:1px solid #bfd0db}#edit{background:#f0f6f8}#edit label{margin:8px 0}#historyMsg{font-weight:bold}#paper thead{display:table-header-group}#paper .sign{break-inside:avoid}#paper td,#paper th{overflow-wrap:anywhere}#paper table{max-width:100%}[hidden]{display:none!important}button[aria-pressed=true]{background:#165939;outline:3px solid #90cfac}button[aria-pressed=false]{background:#52657a}#preview{padding:18px;background:white;border:2px solid #165939}#mismatch details{padding:9px;border-bottom:1px solid #dae3ea}#paper{display:none}@media print{.ui,#report{display:none!important}#paper{display:block;color:#17334a;font:10.3pt/1.35 Arial,Helvetica,sans-serif;overflow-wrap:anywhere}#paper h1{font-size:23pt;line-height:1.1;margin:0 0 4pt}#paper h3{font-size:13pt;margin:14pt 0 4pt;break-after:avoid}#paper p{color:#17334a;margin:4pt 0 7pt;orphans:3;widows:3}#paper dl{display:grid;grid-template-columns:95pt auto;gap:5pt;margin:15pt 0}#paper dt{font-weight:bold}#paper dd{margin:0}#paper .scroll{overflow:visible}#paper table{font-size:8.6pt;line-height:1.25}#paper th,#paper td{padding:4pt;border:0.5pt solid #bdcbd6}#paper th{background:#e5edf2;color:#17334a}#paper tr,.sign,.entry{break-inside:avoid}#paper .entry{padding:6pt 0;border-top:1px solid #acbdc9;font-size:9pt}#paper .exhibit{break-before:page}#paper small{font-size:9pt;color:#35495a}#paper .sign p{margin-top:14pt}}</style>'+
+ ` <div class="ui row"><h2>RT Driver Audit</h2><button id="openHistory">History</button><button id="jumpDrivers" class="alt">Driver history</button></div> <section class="ui" id="historyPanel" hidden>
  <div class="row"><h2>Audit history</h2><button id="back" class="alt">Close history</button></div>
  <p>Regional management records • Open an audit to view the filed report, document a correction or print a copy.</p>
  <div class="row"><label>Driver, reviewer, audit ID or date<input type="search" id="query" placeholder="Search saved audits"></label><button id="search">Search</button><button id="prevPage" class="alt">Previous</button><button id="nextPage" class="alt">Next</button></div>
@@ -441,6 +468,12 @@ export function mountAudit(host,state,region,api,verify){
  <p id="historyMsg" role="status"></p>
  <section id="filed" hidden>
  <div class="row"><label>Report version<select id="revision"></select></label><button id="historyPrint">Print / Save PDF</button><button id="correct">Review or correct</button></div>
+ <section id="chadBox" hidden>
+ <h3>Chad Kerns • driver review</h3>
+ <div class="row"><label>Driver in this audit<select id="chadSubject"></select></label><label>Reviewer for sign-off<select id="chadReviewer"></select></label></div>
+ <p id="chadStatus" role="status"></p><div id="chadItems"></div>
+ <div id="signPanel"><label>Review conclusion or follow-up<textarea id="signNote" rows="2" maxlength="1500"></textarea></label><button id="signDriver">Mark driver audit reviewed</button></div>
+ </section>
  <section id="edit" hidden>
  <h3>Record a management review</h3>
  <p>The original stays on file. Select the entry to correct, or add a management note. Use an evidence reference and avoid unrelated personnel information.</p>
@@ -459,8 +492,9 @@ export function mountAudit(host,state,region,api,verify){
  <div class="row" id="modes"><button data-mode="one">Individual</button><button data-mode="D">Day shift</button><button data-mode="N">Night shift</button><button data-mode="both">Group • both shifts</button></div>
  <div class="row"><label>Find a driver<input type="search" id="driverSearch" placeholder="Name or truck number" autocomplete="off"></label><label id="pickDriver">Driver being audited<select id="who" aria-describedby="scopeHint"></select></label></div><p id="scopeHint" role="status"></p><div class="row"><label>Reviewer<select id="manager"><option value="">Select your name</option></select></label><label>From<input type="date" id="from"></label><label>To<input type="date" id="to"></label><button id="week" class="alt">Week of From</button><button id="month" class="alt">Month of From</button></div>
  <p>Dates are inclusive Eastern shift start dates. Each driver’s schedule check begins at their active roster anchor or the selected start, whichever is later. Include the next day in overnight exports.</p>
+ <h3>Management reviewers</h3><div id="reviewerList"></div><p id="chadHelp"></p>
  <details id="manage"><summary>Management roster • add or deactivate a reviewer</summary>
- <div class="row"><label>Full name<input id="addName" maxlength="100"></label><label>Job title<input id="addTitle" maxlength="130"></label><button id="add">Add reviewer</button><button id="retire" class="alt">Deactivate selected reviewer</button></div>
+ <div class="row"><label>Full name<input id="addName" maxlength="100"></label><label>Job title<input id="addTitle" maxlength="130"></label><button id="add">Add reviewer</button><button id="fillChad" class="alt">Fill Chad Kerns</button><button id="retire" class="alt">Deactivate selected reviewer</button></div>
  <p>Only active names can be selected. Selection records who claimed the review under the regional management login. It does not verify personal identity.</p></details>
  <h3>2. Upload Samsara records</h3>
 `+
@@ -470,6 +504,16 @@ export function mountAudit(host,state,region,api,verify){
  '<details><summary>Review levels in minutes • all intervals shown</summary><div class="row">'+['Routine through','Monitor through','Review through','Extended through'].map((l,i)=>'<label>'+l+'<input id="t'+i+'" type="number" min="0" value="'+[20,30,60,120][i]+'"></label>').join('')+' Priority review above the last limit</div></details>'+
  '<details><summary>Full-shift review settings and locations</summary><p>Flag intervals longer than the limits below, in minutes. Shorter intervals are still shown. The first shop level sets the return limit. A trip gap alone cannot establish whether the vehicle remained parked.</p><div class="row">'+['Before first trip','Between trips','Unclassified or review stop','Outside standard shift'].map((l,i)=>'<label>'+l+'<input id="limit'+i+'" type="number" min="0" value="'+[45,90,30,30][i]+'"></label>').join('')+'</div><p>Enter exact Samsara location names or addresses separated by semicolons. Shop names are already included. Unlisted stops need context.</p><div class="row"><label>Other work locations<input id="sites"></label><label>Locations to review<input id="watch"></label></div></details>'+
  '<input type="hidden" id="author"><input type="hidden" id="position"><h3>4. Review findings below, then preview</h3><p>Finalizing saves the printable report including selected exhibits, evidence references and decision history in the regional management database. The original uploads stay in this browser. Save the printed PDF and retain the original exports separately.</p><div class="row"><label>Print layout<select id="layout"><option>Summary and shifts</option><option>Summary only</option><option>Include event history</option></select></label><button id="previewBtn">Preview report</button><button id="finalize" hidden>Finalize and save</button><button id="print" hidden>Print / Save PDF</button></div><p id="saved"></p></section><div id="preview" hidden class="ui"></div><div id="report"></div><article id="paper">Use RT Driver Audit to review and finalize the statement before printing.</article>'
+ const bottom=document.createElement('div')
+ bottom.innerHTML=` <section class="ui" id="driverDirectory">
+ <div class="row"><h2>Audit history by driver</h2><button id="refreshDirectory" class="alt">Refresh history</button></div>
+ <p id="directorySummary" role="status">Loading audit history…</p>
+ <div class="row"><label>Find an audited driver<input type="search" id="findHistory" placeholder="First or last name"></label><label><input id="pendingOnly" type="checkbox"> Only drivers awaiting Chad’s review</label></div>
+ <p>Choose a driver to see individual, shift and group filings. The latest status refers to the most recent filing date. Older pending reviews remain listed.</p>
+ <div id="driverDetail" hidden></div><div id="driversTable"></div>
+ </section>
+`
+ root.append(bottom)
  const $=id=>root.getElementById(id),v=id=>$(id).value
  const style=document.createElement('style')
  const area=region==='swapp'?'SOUTHWEST APPALACHIA':'NORTHEAST PENNSYLVANIA'
@@ -542,12 +586,76 @@ export function mountAudit(host,state,region,api,verify){
   managers=data.managers
   $('manager').innerHTML='<option value="">Select your name</option>'+managers.map(m=>'<option value="'+esc(m.id)+'">'+esc(m.name+' • '+m.title)+'</option>').join('')
   $('manager').value=selected
+  $('reviewerList').innerHTML=managers.length?table('Name|Job title|Review role|Select',managers.map(m=>[esc(m.name),esc(m.title),isChad(m.name)?'Attendance review and sign-off':'Management reviewer','<button data-reviewer-id="'+esc(m.id)+'" '+(batch||busy?'disabled':'')+'>Select</button>'])):'No active reviewers. Add a name below.'
+  $('fillChad').hidden=managers.some(m=>isChad(m.name))
+  $('chadHelp').textContent=$('fillChad').hidden?'Chad Kerns reviews attendance exceptions from Driver history after filing.':'Use Fill Chad Kerns and Add reviewer to enable driver sign-off. No individual login is needed.'
   if(!managers.length)$('manage').open=true
  }
+ $('reviewerList').onclick=e=>{if(e.target.dataset.reviewerId&&!batch&&!busy)$('manager').value=e.target.dataset.reviewerId}
+ $('fillChad').onclick=()=>{$('addName').value='Chad Kerns';$('addTitle').value='Fleet Operations Manager'}
  loadRoster().catch(error)
  let offset=0,rowsSaved=[],opened=null,archiveBusy=false,archManagers=[]
  const notice=msg=>{$('historyMsg').textContent=msg}
  const historyError=e=>{notice(e.message);$('historyMsg').scrollIntoView({block:'nearest'})}
+ let indexByDriver=new Map(),currentDriver='',directoryRun=0
+ function renderDirectory(){
+  const search=key(v('findHistory')).replaceAll(',','').split(' ').filter(Boolean)
+  const list=[...indexByDriver.values()].sort((a,b)=>a.name.localeCompare(b.name))
+  const pending=list.reduce((n,d)=>n+d.audits.reduce((a,h)=>a+h.pending,0),0)
+  $('directorySummary').textContent=list.length+' drivers audited • '+pending+(pending===1?' attendance entry':' attendance entries')+' awaiting Chad Kerns across all filings'
+  const results=list.filter(d=>search.every(word=>key(d.name).includes(word))&&(!$('pendingOnly').checked||d.audits.some(h=>!h.signed)))
+  $('driversTable').innerHTML=results.length?table('Driver|Audits|Last audit filed (Eastern)|Last period|Chad Kerns • latest audit|All pending items',results.map(d=>{
+   const h=d.audits[0],waiting=d.audits.filter(x=>!x.signed).length,entries=d.audits.reduce((n,x)=>n+x.pending,0)
+   return ['<button class="driverLink" data-driver-key="'+esc(d.id)+'">'+display(d.name)+'</button><small>Roster ID '+esc(d.id)+'</small>',d.audits.length,esc(eastern(h.created)),esc(h.start+' to '+h.finish),reviewBadge(h),waiting+(waiting===1?' audit':' audits')+' • '+entries+(entries===1?' entry':' entries')]
+  })):'<p>'+(list.length?'No matching drivers.':'Drivers will appear here after an audit is filed.')+'</p>'
+  const selected=indexByDriver.get(currentDriver)
+  $('driverDetail').hidden=!selected
+  if(selected)$('driverDetail').innerHTML='<h3>'+display(selected.name)+' • all audits</h3>'+table('Filed (Eastern)|Review dates|Scope|Prepared by|Attendance checks|Chad Kerns|Report',selected.audits.map((h,i)=>[
+   esc(eastern(h.created)),esc(h.start+' to '+h.finish),esc(h.scope),esc(h.auditor),h.required?(h.required-h.pending)+' of '+h.required+' reviewed':'None flagged',reviewBadge(h),'<button data-audit-key="'+i+'">Open audit</button>'
+  ]))
+ }
+ async function refreshDirectory(){
+  const token=++directoryRun
+  const map=new Map()
+  let cursor=''
+  $('directorySummary').textContent='Loading audit history…'
+  try{
+   while(true){
+    const page=await api('driver-audit?view=drivers'+cursor)
+    if(token!==directoryRun||!host.isConnected)return
+    if(!Array.isArray(page.audits))fail('Driver history is unavailable. Reload to get the latest version.')
+    for(const {drivers,...h} of page.audits)for(const d of drivers){
+     if(!map.has(d.id))map.set(d.id,{id:d.id,name:d.name,audits:[]})
+     map.get(d.id).audits.push({...h,pending:d.pending,required:d.required,signed:d.signed})
+    }
+    if(!page.more)break
+    const last=page.audits.at(-1)
+    cursor='&before='+encodeURIComponent(last.created)+'&lastId='+encodeURIComponent(last.id)
+   }
+   indexByDriver=map;renderDirectory()
+  }catch(e){if(token===directoryRun)$('directorySummary').textContent='History could not refresh. '+e.message}
+ }
+ $('driversTable').onclick=e=>{
+  const id=e.target.dataset.driverKey
+  if(!indexByDriver.has(id))return
+  currentDriver=id;renderDirectory();$('driverDetail').scrollIntoView({block:'nearest'})
+ }
+ $('driverDetail').onclick=e=>{
+  const row=indexByDriver.get(currentDriver)?.audits[e.target.dataset.auditKey]
+  if(!row)return
+  historyTask(async()=>{
+   $('historyPanel').hidden=false;offset=0;$('query').value=row.id
+   $('historyPanel').scrollIntoView({block:'start'})
+   await historyList()
+   $('history').value=row.id
+   await openSaved(currentDriver)
+  })()
+ }
+ $('refreshDirectory').onclick=refreshDirectory
+ $('findHistory').oninput=()=>{currentDriver='';renderDirectory()}
+ $('pendingOnly').onchange=()=>{currentDriver='';renderDirectory()}
+ $('jumpDrivers').onclick=()=>{$('driverDirectory').scrollIntoView({block:'start'});refreshDirectory()}
+ refreshDirectory()
  function historyTask(fn){
   return async()=>{
    if(archiveBusy)return
@@ -556,10 +664,11 @@ export function mountAudit(host,state,region,api,verify){
   }
  }
  function resetArchive(){
-  opened=null;clearPaper();$('filed').hidden=true;$('edit').hidden=true;$('past').innerHTML=''
+  $('chadReviewer').value='';$('chadSubject').innerHTML='';opened=null;clearPaper();$('filed').hidden=true;$('edit').hidden=true;$('past').innerHTML=''
   $('priorHistory').innerHTML='';$('basis').value=$('newText').value='';notice('')
  }
  async function historyList(){
+  $('history').innerHTML='<option value="">Loading audits…</option>'
   resetArchive()
   const data=await api('driver-audit?search='+encodeURIComponent(v('query'))+'&offset='+offset)
   rowsSaved=data.history;archManagers=data.managers
@@ -581,6 +690,7 @@ export function mountAudit(host,state,region,api,verify){
  function showVersion(){
   const {audit:a,original,revisions}=opened,n=Number(v('revision'))
   $('correct').disabled=n!==revisions.length
+  renderChad()
   $('edit').hidden=true
   $('past').innerHTML=(n<revisions.length?'<p><strong>HISTORICAL COPY • Revision '+n+' of '+revisions.length+'. A later version exists.</strong></p>':'')+archivePacket(a,original,revisions.slice(0,n))
  }
@@ -589,7 +699,7 @@ export function mountAudit(host,state,region,api,verify){
   showVersion()
  }
  $('revision').onchange=showVersion
- async function openSaved(){
+ async function openSaved(driverId){
   const id=v('history')
   if(!id)fail('Select a saved audit.')
   resetArchive()
@@ -602,10 +712,58 @@ export function mountAudit(host,state,region,api,verify){
    if(x.interval)try{const k=JSON.parse(x.interval);name=k[0]+' • '+local(k[3])+' • '+k[2]}catch{}
    return [eastern(x.time),name,x.decision||x.status,x.note].map(esc)
   })):'No edits recorded before filing.'
-  $('filed').hidden=false;setVersions()
+  $('filed').hidden=false;setVersions();if(driverId)renderChad(driverId)
   notice(a.printSnapshot?'Filed report loaded.':'Older audit • Only the saved summary and decision records are available.')
  }
  $('recall').onclick=historyTask(openSaved)
+ function renderChad(prefer=''){
+  const {audit:a,revisions}=opened
+  const selected=prefer||v('chadSubject')
+  const drivers=driverReviews(a,revisions)
+  $('chadBox').hidden=!drivers.length||+v('revision')!==revisions.length
+  $('chadSubject').innerHTML=drivers.map(d=>'<option value="'+esc(d.id)+'">'+display(d.name)+' • '+(d.signed?'Reviewed':d.pending?d.pending+(d.pending===1?' pending entry':' pending entries'):'Awaiting review')+'</option>').join('')
+  if(drivers.some(d=>d.id===selected))$('chadSubject').value=selected
+  const d=drivers.find(d=>d.id===v('chadSubject'))
+  if(!d)return
+  const activeReviewer=v('chadReviewer')
+  const candidates=archManagers.filter(m=>isChad(m.name))
+  $('chadReviewer').innerHTML='<option value="">Select your name</option>'+candidates.map(m=>'<option value="'+esc(m.id)+'">'+reviewerText(m)+'</option>').join('')
+  if(candidates.some(m=>m.id===activeReviewer))$('chadReviewer').value=activeReviewer
+  $('chadReviewer').parentElement.hidden=!!d.signed
+  $('chadStatus').textContent=d.signed?'Reviewed by Chad Kerns • '+eastern(d.signed.saved):!candidates.length?'Add Chad Kerns to the management roster, then reopen the audit.':d.pending?'Review each flagged date. Use Review or correct first if a decision needs to change.':'All required dates checked. Read the report below before signing off.'
+  $('chadItems').innerHTML=d.required.map(item=>{
+   const x=a.exceptions[item.index],edits=revisions.filter(r=>r.kind==='schedule'&&r.index===item.index)
+   const box=esc(x.date)+' • '+esc(x.shift)+' • '+esc(x.reason)
+   return '<section><strong>'+box+'</strong><p>Current decision — '+esc(item.decision)+' • '+esc(edits.at(-1)?.reason||x.note)+'</p><small>'+esc(x.source||'Refer to the saved report')+'</small>'+
+    (item.review?'<p>Reviewed by Chad Kerns • '+esc(eastern(item.review.saved))+' • '+esc(item.review.reason)+'</p>':'<label>Chad’s review and evidence reference<textarea id="ack'+item.index+'" maxlength="1500" rows="2"></textarea></label><button data-entry="'+item.index+'" '+(!candidates.length?'disabled':'')+'>Mark this entry reviewed</button>')+'</section>'
+  }).join('')
+  $('signPanel').hidden=!!d.signed||!!d.pending
+  $('signNote').value=''
+  $('signDriver').disabled=!!d.pending||!candidates.length
+ }
+ $('chadSubject').onchange=()=>renderChad()
+ function acceptReview(kind,index){
+  historyTask(async()=>{
+   const {audit:a,revisions}=opened,manager=v('chadReviewer'),driverId=v('chadSubject'),entry=kind==='attendance'
+   const reason=clean(v(entry?'ack'+index:'signNote'))
+   if(!manager||!reason)fail('Select Chad Kerns and enter a review note or evidence reference.')
+   if(!$('edit').hidden)fail('Finish the pending correction first.')
+   const notes=[...$('chadItems').querySelectorAll('textarea')].filter(node=>node.value.trim()&&node.id!=='ack'+index).map(node=>[node.id,node.value])
+   const change=await call({action:'revise',manager,id:a.id,revision:revisions.length,kind,index,driverId,value:entry?'Entry reviewed':'Audit reviewed',reason})
+   revisions.push(change)
+   setVersions()
+   for(const [id,text] of notes)if($(id))$(id).value=text
+   updateRevisionLabel(change)
+   notice(entry?'Entry reviewed. Complete the remaining reviews and sign off for this driver.':'Driver review saved for Chad Kerns.')
+   refreshDirectory()
+  })()
+ }
+ $('chadItems').onclick=e=>{if(e.target.dataset.entry!=null)acceptReview('attendance',Number(e.target.dataset.entry))}
+ $('signDriver').onclick=()=>acceptReview('signoff',-1)
+ function updateRevisionLabel(change){
+  const option=$('history').selectedOptions[0]
+  if(option)option.textContent=option.textContent.replace(/Rev [0-9]+$/,'Rev '+change.revision)
+ }
  function editTarget(){
   const {audit:a,revisions}=opened
   const [kind,num]=v('target').split(':'),i=Number(num),select=['schedule','interval'].includes(kind)
@@ -629,7 +787,7 @@ export function mountAudit(host,state,region,api,verify){
   if(!v('reviewer')||!value||!reason)fail('Choose your name, enter a decision or note, and provide the supporting evidence.')
   const change=await call({action:'revise',id:opened.audit.id,revision:opened.revisions.length,kind,index,value,reason,manager:v('reviewer')})
   opened.revisions.push(change);setVersions()
-  $('history').selectedOptions[0].textContent=$('history').selectedOptions[0].textContent.replace(/Rev [0-9]+$/,'Rev '+change.revision)
+  updateRevisionLabel(change);refreshDirectory()
   notice('Revision '+change.revision+' saved. The previous versions remain available.')
  })
  $('historyPrint').onclick=historyTask(async()=>{
@@ -705,8 +863,8 @@ export function mountAudit(host,state,region,api,verify){
  $('controls').onchange=()=>{invalidate();paint()}
  function reviewTable(){
   const entries=comparison.exceptions
-  $('mismatch').innerHTML='<h3>3. Review the schedule • '+entries.length+' exceptions</h3><p>Check the schedule and supporting records. Missing data alone cannot establish an absence. Use Data unavailable when evidence is insufficient. Decisions apply to this audit only.</p>'+
-    (entries.length?entries.map((x,i)=>'<details id="issue'+i+'"><summary>'+esc(x.date+' • '+x.name+' • '+x.shift+' • '+x.reason)+' <strong id="result'+i+'">Pending</strong></summary><p>Roster • '+esc(codes[x.code]||x.code)+' • Anchor '+esc(x.anchor||'unknown')+'</p><small>'+esc(x.source)+'</small><div class="row"><label>Review decision<select id="decision'+i+'"><option value="">Choose a decision</option>'+x.options.map(o=>'<option>'+o+'</option>').join('')+'</select></label><label>Reason and supporting record<textarea rows="2" maxlength="1000" id="why'+i+'"></textarea></label><button data-apply="'+i+'">Apply decision</button></div></details>').join(''):'No schedule mismatches detected.')+
+  $('mismatch').innerHTML='<h3>3. Review the schedule • '+entries.length+' exceptions</h3><p>Check the schedule and supporting records. Missing data alone cannot establish an absence. Use Data unavailable when evidence is insufficient. Decisions apply to this audit only. Chad Kerns must review each flagged attendance entry after filing.</p>'+
+    (entries.length?entries.map((x,i)=>'<details id="issue'+i+'"><summary>'+esc(x.date+' • '+x.name+' • '+x.shift+' • '+x.reason+(x.attendanceType?' • Chad review required':''))+' <strong id="result'+i+'">Pending</strong></summary><p>Roster • '+esc(codes[x.code]||x.code)+' • Anchor '+esc(x.anchor||'unknown')+'</p><small>'+esc(x.source)+'</small><div class="row"><label>Review decision<select id="decision'+i+'"><option value="">Choose a decision</option>'+x.options.map(o=>'<option>'+o+'</option>').join('')+'</select></label><label>Reason and supporting record<textarea rows="2" maxlength="1000" id="why'+i+'"></textarea></label><button data-apply="'+i+'">Apply decision</button></div></details>').join(''):'No schedule mismatches detected.')+
    '<p id="progress"></p><small>Export names outside the regional roster • '+comparison.unknown.length+'. Check spelling and region before making a determination.</small>'
   const progress=()=>{$('progress').textContent=entries.filter((x,i)=>!decisions[i]).length+' schedule exceptions pending'}
   progress()
@@ -735,7 +893,7 @@ export function mountAudit(host,state,region,api,verify){
   if(finalized)return
   $('preview').hidden=true;$('preview').innerHTML='';$('finalize').hidden=true;clearPaper()
  }
- root.addEventListener('input',e=>{if(!$('historyPanel').contains(e.target))invalidate()})
+ root.addEventListener('input',e=>{if(!$('historyPanel').contains(e.target)&&!$('driverDirectory').contains(e.target))invalidate()})
  function ready(){
   if(pending())return false
   const i=comparison.exceptions.findIndex((x,i)=>!decisions[i])
@@ -764,9 +922,9 @@ export function mountAudit(host,state,region,api,verify){
    $('report').inert=$('mismatch').inert=true
    for(const x of $('controls').querySelectorAll('input,select,button'))x.disabled=true
    $('finalize').hidden=true;$('print').hidden=false;$('print').disabled=false
-   $('saved').textContent='Saved '+saved+' • '+params.id+' • Print this review or clear to begin another.'
-   $('preview').innerHTML=$('preview').innerHTML.replace('Draft for management review','Saved review')
-   loadRoster(params.manager).catch(error)
+   $('saved').textContent='Filed '+saved+' • '+params.id+' • Awaiting Chad Kerns. Open Driver history for review.'
+   $('preview').innerHTML=$('preview').innerHTML.replace('Draft for management review','Filed • pending Chad Kerns review')
+   loadRoster(params.manager).catch(error);refreshDirectory()
   }catch(e){error(e)}
   finally{busy=false;$('controls').inert=false;$('clear').disabled=false;if(!finalized)$('report').inert=$('mismatch').inert=false}
  }
